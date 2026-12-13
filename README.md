@@ -54,7 +54,7 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 | 模式 | 触发条件 | 行为 | 界面标识 |
 |------|----------|------|----------|
-| MOCK（默认） | `ALCHEMYST_API_KEY` 为空，或 `ALCHEMYST_MOCK=true` | 本地规则模板按词组切块，经 `await asyncio.sleep` 逐块输出；**复现真实时序与取消点，但不调用任何外部 API** | 橙色「本地模拟流式」 |
+| MOCK（默认） | `ALCHEMYST_API_KEY` 为空，或 `ALCHEMYST_MOCK=true` | 本地**确定性规则**：按输入关键词、句式（一句话 / 展开 / 步骤 / 为什么）、历史轮次与上一话题生成**不同回复**，再按 3 字符切块 + `await asyncio.sleep` 逐块输出；复现真实时序与取消点，**不调用任何外部 API、不具备语义理解** | 橙色「本地模拟流式」 |
 | API | 配置了密钥且 `ALCHEMYST_MOCK=false` | 调用 OpenAI 兼容 `/chat/completions`（`stream=true`），逐行解析 SSE 的 `delta.content` | 绿色「API · 模型名」 |
 
 ### 切换到真实 API
@@ -185,6 +185,7 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 7. 切换深色模式 → 刷新后仍为深色。
 8. 打开两个标签页 → 同一会话的消息会同步广播。
 9. 断开服务端（Ctrl+C）→ 界面显示「Ns 后重连」；重启服务后自动恢复。
+10. **验证不是死数据**：连发三条不同问题（如「讲讲 WebSocket 握手」「今天天气怎么样」「用一句话解释 SQLite 事务」），回复的主题、句式与「第 N 轮 / 上一轮话题」都会随之变化；DevTools → Network → WS 可看到逐块 `ai:chunk` 帧。
 
 ---
 
@@ -232,7 +233,7 @@ git push -u origin main
 - 单进程内存任务表：多 worker / 多机部署需引入 Redis 等外部协调，本项目定位为单机教学与考核演示。
 - 上下文取最近 20 条消息，未做 token 预算与长对话摘要压缩。
 - 无用户认证与多租户隔离。
-- MOCK 模式是规则模板，不具备语义理解，仅用于验证流式 / 中断链路；真实 API 链路在本机无密钥，**未做真实调用验证**（详见 `docs/TEST_REPORT.md` §5）。
+- MOCK 模式是确定性规则模拟（关键词 + 句式 + 上下文轮次），并非大模型、不具备语义理解；它能让不同问题得到不同回复，但内容仍是本地拼装。真实 API 链路在本机无密钥，**未做真实调用验证**（详见 `docs/TEST_REPORT.md` §5）。
 
 ---
 
