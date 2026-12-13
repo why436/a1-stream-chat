@@ -1,0 +1,44 @@
+{
+  "generated_at": "2026-12-13T19:46:53",
+  "page_url": "http://127.0.0.1:8000",
+  "renderer": "Microsoft Edge (headless, Playwright)",
+  "capture_method": "逐帧 page.screenshot() 真实页面，未绘制或合成任何界面元素",
+  "captured_frames": 41,
+  "gif_frames": 30,
+  "frame_duration_ms": 150,
+  "ws_frames_received": 149,
+  "ws_ai_chunk_frames": 126,
+  "phases": [
+    {
+      "phase": "01_ai_proactive_streaming",
+      "frames": 10,
+      "status": "历史已加载"
+    },
+    {
+      "phase": "02_user_message_streaming",
+      "frames": 9,
+      "status": "AI 正在回复…"
+    },
+    {
+      "phase": "03_barge_in_interrupt",
+      "frames": 11,
+      "status": "回复完成"
+    },
+    {
+      "phase": "04_dark_mode",
+      "frames": 3,
+      "status": "回复完成"
+    },
+    {
+      "phase": "05_new_session",
+      "frames": 5,
+      "status": "AI 正在回复…"
+    },
+    {
+      "phase": "06_switch_session",
+      "frames": 3,
+      "status": "历史已加载"
+    }
+  ],
+  "gif_bytes": 1607479
+}
