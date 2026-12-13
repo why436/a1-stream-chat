@@ -212,13 +212,102 @@ class AIService:
         except httpx.HTTPError as exc:
             raise AIServiceError(f"请求大模型 API 失败：{exc}") from exc
 
-    def _mock_reply(self, ctx: ReplyContext) -> str:
-        """规则模板回复：显式引用被打断片段与用户新输入，便于验证续答逻辑。
+    # 本地模拟只做字面关键词匹配，命中顺序即优先级；**不具备语义理解**
+    _TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
+        "身份": ("你是谁", "你能做", "叫什么", "真 ai", "真模型", "死数据", "模拟", "密钥", "大模型", "谁开发"),
+        "技术": ("websocket", "sqlite", "asyncio", "fastapi", "python", "数据库", "事务", "流式", "取消", "架构", "api", "wal", "sse", "异步", "索引", "缓存", "协议", "握手", "并发", "线程"),
+        "生活": ("天气", "吃", "玩", "周末", "电影", "音乐", "心情", "累", "睡", "旅行", "游戏", "今天", "几点"),
+    }
 
-        注意：这是**本地模拟**，不具备语义理解，仅用于验证流式 / 中断链路。
+    @classmethod
+    def _topic_of(cls, text: str) -> str:
+        low = text.lower()
+        for name, words in cls._TOPIC_KEYWORDS.items():
+            if any(w in low for w in words):
+                return name
+        return "通用"
+
+    @staticmethod
+    def _context_hint(ctx: ReplyContext, current: str) -> tuple[int, str]:
+        """从历史取「第几轮 / 上一个话题」，让连续对话的回复也随之变化。"""
+        turns = sum(1 for h in ctx.history if h.get("role") == "user")
+        prev = ""
+        for h in reversed(ctx.history):
+            if h.get("role") != "user":
+                continue
+            c = (h.get("content") or "").strip()
+            if c and c != current:
+                prev = AIService._short(c, 12)
+                break
+        return turns, prev
+
+    def _mock_answer(self, ctx: ReplyContext) -> str:
+        """按「主题词 + 句式 + 上下文轮次」组合出不同的本地模拟回复。
+
+        全部是确定性规则（同一输入必得同一输出），便于讲解与回归测试；
+        hello 帧与界面徽章已明确标注模拟模式，绝不冒充真实大模型。
         """
-        topic = self._short(ctx.user_text, 20) or "刚才的话题"
+        text = (ctx.user_text or "").strip()
+        topic = self._short(text, 18) or "刚才的话题"
+        kind = self._topic_of(text)
+        variant = sum(ord(ch) for ch in text) % 3
+        turns, prev = self._context_hint(ctx, text)
 
+        cores = {
+            "技术": (
+                f"「{topic}」在工程上可以拆成三层：连接层管时序，状态层管谁在说话，恢复层管断线后从哪儿接上。",
+                f"聊「{topic}」我会先盯住两件事：谁负责创建与清理，以及中途取消时已经产生的数据留在哪。",
+                f"关于「{topic}」，容易踩的坑是把「能跑通」当成「能打断」；分界在于每个等待点是否可取消。",
+            ),
+            "生活": (
+                f"「{topic}」这个我得先说实话：当前是本地模拟模式，没有联网数据，给不了实时天气或外部信息。",
+                f"你说「{topic}」——我只在本地跑规则模拟，查不到外部信息，不过可以陪你把话题拆开聊聊。",
+                f"听到「{topic}」了。先说清边界：我没有联网能力，只能按你输入的词句现组织一段回应。",
+            ),
+            "身份": (
+                f"直接回答「{topic}」：我是本地规则模拟，不是大模型；回复按关键词、句式和历史轮次即时生成。",
+                f"关于「{topic}」，坦白讲：这里没有调用任何大模型 API，流式与插话链路是真的，语义理解是模拟的。",
+                f"你问「{topic}」，我照实说：无密钥时跑本地模拟，用来验证逐块输出、取消和持久化。",
+            ),
+            "通用": (
+                f"「{topic}」我可以先给一个框架：把目标、现状、约束分开看，再决定哪一步值得先做。",
+                f"围绕「{topic}」，比起直接下结论，我更想先确认你关心的是结论还是推演过程。",
+                f"「{topic}」这个角度挺有意思，我会先给一个可验证的判断，再留出被你随时改写的余地。",
+            ),
+        }
+        core = cores[kind][variant]
+
+        brief = any(k in text for k in ("一句话", "简短", "简单说", "说重点", "只说结论"))
+        detail = any(k in text for k in ("详细", "展开", "具体", "举例", "深入"))
+        howto = any(k in text for k in ("怎么做", "如何实现", "如何做", "步骤", "怎么实现", "实现"))
+        why = any(k in text for k in ("为什么", "原因", "为何"))
+
+        if brief:
+            body = f"一句话回答：{core.split('。')[0]}。别的先不展开。"
+        elif detail:
+            body = f"{core} 展开说：先圈定范围，再拆出能单独验证的最小环节，最后检查异常与断线路径。"
+        elif howto:
+            body = f"{core} 落地顺序：① 定清边界与状态；② 让每个等待点可取消；③ 断线后能重放未丢的内容。"
+        elif why:
+            body = f"{core} 之所以这样设计，是为了让「随时插话」和「不丢已说出的内容」同时成立。"
+        else:
+            body = f"{core} 我先给这个判断，你可以让我直接跳到更想听的那一层。"
+
+        turn_line = f"这是本会话第 {turns + 1} 轮。" if turns else "这是我们在这段会话里的第一轮。"
+        prev_line = f"你上一轮提到「{prev}」，我一并算进上下文了。" if prev else ""
+        closings = (
+            "随时插话，我会立刻停下并保留已说出的部分。",
+            "说到一半直接打断就行，记录不会丢。",
+            "你要换话题，我马上从当前这句停下的地方接上。",
+        )
+        return f"{turn_line}{prev_line}{body}{closings[variant]}"
+
+    def _mock_reply(self, ctx: ReplyContext) -> str:
+        """本地模拟回复：固定开场白 + 按输入与上下文差异化的正文。
+
+        注意：这是规则模拟，不具备语义理解；界面与 hello 帧已明确标注，
+        仅用于验证流式输出 / 插话取消 / 持久化链路。
+        """
         if ctx.trigger == "greeting":
             return (
                 "你好，我是 Alchemyst AI。这是一场文字电话式的实时对话："
@@ -227,27 +316,22 @@ class AIService:
                 "我们先从哪儿聊起？可以说说你最近在做的事，或者随便抛一个好奇的问题给我。"
             )
         if ctx.trigger == "idle":
-            return (
+            n = sum(1 for h in ctx.history if h.get("role") == "ai")
+            return [
                 "发现你有一会儿没说话了，还在吗？可能是我刚才讲得太长，"
-                "也可能你正在想事情。要不要我换个更简短的说法，"
-                "或者我们直接聊你最关心的那一点？你随时开口就行，我这边可以马上接上。"
-            )
+                "也可能你正在想事情。要不要我换个更简短的说法，或者我们直接聊你最关心的那一点？",
+                "我这边先停一下——你是不是正在想事情？需要我把刚才那段压成三句话，"
+                "还是干脆换个话题？你随时开口，我马上接上。",
+                "好久没等到你的消息。要不要我直接从你最关心的那一点继续，"
+                "或者先由我抛个新问题？不用等我讲完，直接插话就行。",
+            ][n % 3]
         if ctx.interrupted_content:
             anchor = ctx.interrupted_content[-16:].replace("\n", " ")
             return (
-                f"收到，我马上切到你新说的内容。刚才我讲到「{anchor}」这里就被打断了，"
-                "那部分已经留在记录里，我们不再重复。"
-                f"关于你刚提到的「{topic}」，我的理解可以这样拆："
-                "先确认你更关心结论还是过程；如果只要结论，我就给出三条要点；"
-                "如果希望展开，我再按步骤补上细节和例子。你想从哪一条开始？"
+                f"收到，我停在「{anchor}」这里，刚才被打断的部分已经保留在记录里，不再重复。"
+                + self._mock_answer(ctx)
             )
-        return (
-            f"关于「{topic}」，我先给一个直观的判断：这类问题可以拆成目标、现状和约束三块。"
-            "目标决定值不值得做，现状决定从哪里切入，约束决定哪些方案要先排除。"
-            "按这个顺序走，往往比一上来就找答案更稳。"
-            "另外我可以随时被打断，你可以直接让我跳到最想听的那部分，"
-            "我会从当前这句话停下的地方接上新话题。"
-        )
+        return self._mock_answer(ctx)
 
     async def _mock_stream(self, ctx: ReplyContext) -> AsyncGenerator[str, None]:
         """按 3 字符切块输出；每次 await asyncio.sleep 都是一个取消点。"""
