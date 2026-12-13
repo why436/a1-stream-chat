@@ -41,6 +41,20 @@ class AIServiceError(Exception):
     """上游 API 不可用。调用方必须把错误显式告知前端，不得静默伪造成功。"""
 
 
+def _first_env(*names: str, default: str = "") -> str:
+    """按优先级读取第一个非空环境变量。
+
+    兼容项目原生命名 ALCHEMYST_* 与通用命名 AI_*，
+    便于按不同考核 / 部署要求填写 AI_API_KEY / AI_BASE_URL / AI_MODEL。
+    仅返回已设置值，不写入文件、不打印密钥。
+    """
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    return default
+
+
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -74,18 +88,32 @@ class ReplyContext:
 
 class AIService:
     def __init__(self) -> None:
-        self.api_key: str = os.getenv("ALCHEMYST_API_KEY", "").strip()
-        self.api_base: str = os.getenv(
-            "ALCHEMYST_API_BASE", "https://api.openai.com/v1"
-        ).strip().rstrip("/")
-        self.model: str = os.getenv("ALCHEMYST_MODEL", "gpt-4o-mini").strip()
-        self.mock: bool = (not self.api_key) or _env_bool("ALCHEMYST_MOCK")
+        # 两套命名都支持；密钥只存在于后端进程内存，不进入任何下发帧或日志。
+        self.api_key: str = _first_env("ALCHEMYST_API_KEY", "AI_API_KEY")
+        self.api_base: str = _first_env(
+            "ALCHEMYST_API_BASE", "AI_BASE_URL", default="https://api.openai.com/v1"
+        ).rstrip("/")
+        self.model: str = _first_env("ALCHEMYST_MODEL", "AI_MODEL", default="gpt-4o-mini")
+        self.mock: bool = (
+            (not self.api_key)
+            or _env_bool("ALCHEMYST_MOCK")
+            or _env_bool("AI_MOCK")
+        )
         self.mock_delay: float = _env_float("MOCK_CHUNK_DELAY", 0.06)
         self.context_limit: int = _env_int("CONTEXT_MESSAGE_LIMIT", 20)
 
     @property
     def mode(self) -> str:
         return "mock" if self.mock else "api"
+
+    @property
+    def mock_reason(self) -> str:
+        """把「为什么没走真实 API」变成可查询、可讲解的显式状态。"""
+        if not self.mock:
+            return ""
+        if not self.api_key:
+            return "未配置 API Key"
+        return "ALCHEMYST_MOCK / AI_MOCK 被显式设为 true"
 
     def describe(self) -> dict[str, Any]:
         """下发给前端的运行模式信息。**绝不包含 api_key**。"""
@@ -95,8 +123,9 @@ class AIService:
             "api_base": self.api_base if not self.mock else "",
             "context_limit": self.context_limit,
             "mock_chunk_delay": self.mock_delay,
+            "mock_reason": self.mock_reason,
             "note": (
-                "本地模拟流式模式：未调用任何大模型 API，用于离线验证交互链路"
+                f"本地模拟流式模式：未调用任何大模型 API（原因：{self.mock_reason}）"
                 if self.mock
                 else "真实流式 API 模式"
             ),

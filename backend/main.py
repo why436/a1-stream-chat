@@ -93,6 +93,7 @@ async def health() -> dict:
         "status": "ok",
         "mode": ai.mode,
         "model": ai.describe()["model"],
+        "mock_reason": ai.mock_reason,
         "idle_timeout": manager.idle_timeout,
         "session_count": len(await db.list_sessions()),
     }
