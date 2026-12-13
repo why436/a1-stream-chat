@@ -462,7 +462,21 @@ async def run_cases(base: str, idle_wait: float) -> list[dict]:
                 "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'user'", (sid,)
             )[0]["n"]
             assert user_msgs == 0, "空闲询问必须由 AI 主动发起，不能由用户消息触发"
-            return f"静默 {idle_wait}s 后 AI 主动流式询问：{done['data']['content'][:24]}…"
+            # 继续静默远超旧冷却时间，验证「一轮沉默只问一次」不会刷屏落库
+            before = query(
+                "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'ai'", (sid,)
+            )[0]["n"]
+            await asyncio.sleep(idle_wait * 2 + 3)
+            after = query(
+                "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'ai'", (sid,)
+            )[0]["n"]
+            assert after == before == 2, (
+                f"一轮沉默只应产生 greeting + 1 次主动询问，实际 {before} → {after}"
+            )
+            return (
+                f"静默 {idle_wait}s 后 AI 主动流式询问：{done['data']['content'][:24]}…；"
+                f"再静默 {idle_wait * 2 + 3:.0f}s 无重复消息（AI 消息数 {after}）"
+            )
         finally:
             await idle_c.close()
 

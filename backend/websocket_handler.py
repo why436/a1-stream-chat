@@ -49,6 +49,9 @@ class SessionRuntime:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_activity: float = field(default_factory=time.monotonic)
     last_proactive: float = 0.0
+    # 需求 7 的「一轮沉默只问一次」闩锁：AI 主动询问后保持置位，
+    # 直到用户真正发言才复位，避免页面长期挂着时反复刷出重复的自动消息。
+    awaiting_user_reply: bool = False
 
 
 class ConnectionManager:
@@ -226,7 +229,17 @@ class ConnectionManager:
 
         messages = await self.db.get_messages(sid)
         await self._send(
-            ws, {"type": "history", "data": {"session_id": sid, "messages": messages}}
+            ws,
+            {
+                "type": "history",
+                "data": {
+                    "session_id": sid,
+                    "messages": messages,
+                    # 把「本轮是否已主动询问」同步给前端，避免界面继续显示
+                    # 「即将主动开口」的倒计时，而服务端因闩锁不会再发问。
+                    "awaiting_user_reply": rt.awaiting_user_reply,
+                },
+            },
         )
         rt.last_activity = time.monotonic()
         await self._ensure_greeting(sid)
@@ -303,6 +316,8 @@ class ConnectionManager:
 
         rt = self.runtime(sid)
         rt.last_activity = time.monotonic()
+        # 用户真正发言了 → 解除「已主动询问」闩锁，下一轮沉默可再问一次
+        rt.awaiting_user_reply = False
 
         # 4. 重建上下文：历史（含被标记 interrupted 的回复）+ 打断位置 + 新输入
         history = await self.db.get_recent_messages(sid, self.ai.context_limit)
@@ -531,7 +546,12 @@ class ConnectionManager:
     # ---------------- 空闲主动询问 ----------------
 
     async def idle_watcher(self) -> None:
-        """需求 7：每秒扫描一次，用户沉默超时后 AI 主动询问。"""
+        """需求 7：每秒扫描一次，用户沉默超时后 AI 主动询问。
+
+        一轮沉默只询问一次：询问发出后 awaiting_user_reply 置位，
+        之后无论沉默多久都不再重复落库，直到用户再次发言解除闩锁。
+        这样既满足「主动发起」，又不会把聊天记录刷成满屏重复话术。
+        """
         try:
             while True:
                 await asyncio.sleep(1.0)
@@ -539,16 +559,17 @@ class ConnectionManager:
                 for sid, rt in list(self.runtimes.items()):
                     if not rt.connections:
                         continue
+                    if rt.awaiting_user_reply:
+                        continue  # 已问过，等用户开口再解锁
                     if rt.task is not None and not rt.task.done():
                         continue
                     if now - rt.last_activity < self.idle_timeout:
                         continue
-                    if rt.last_proactive and now - rt.last_proactive < self.idle_timeout * 2:
-                        continue  # 冷却，避免连续追问刷屏
                     if await self.db.count_messages(sid) == 0:
                         continue  # 空会话交给 greeting
                     rt.last_proactive = now
+                    rt.awaiting_user_reply = True
                     await self.start_generation(sid, trigger="idle")
-                    log.info("会话 %s 长时间无输入，AI 主动询问", sid[:8])
+                    log.info("会话 %s 长时间无输入，AI 主动询问（本轮仅一次）", sid[:8])
         except asyncio.CancelledError:
             pass

@@ -45,6 +45,8 @@
     toastTimer: null,
     idleTimeout: 30,
     lastActivity: Date.now(),
+    // 与服务端 awaiting_user_reply 闩锁同步：本轮已主动询问后不再显示倒计时
+    idleAsked: false,
   };
 
   const MAX_LEN = 2000;
@@ -107,6 +109,10 @@
     const modeLabel = els.modeBadge.classList.contains('mock') ? '模拟模式' : 'API 模式';
     if (state.aiGenerating) {
       els.aiStatusDetail.textContent = `${modeLabel} · AI 正在生成`;
+      return;
+    }
+    if (state.idleAsked) {
+      els.aiStatusDetail.textContent = `${modeLabel} · 已主动询问，等你回复`;
       return;
     }
     const elapsed = (Date.now() - state.lastActivity) / 1000;
@@ -370,11 +376,13 @@
         if (d.session_id !== state.sessionId) return; // 丢弃乱序到达的旧会话历史
         clearMessages();
         (d.messages || []).forEach(renderStoredMessage);
+        state.idleAsked = Boolean(d.awaiting_user_reply);
         setAIStatus('idle', '历史已加载');
         scrollToBottomIfNeeded();
         break;
       case 'message:user':
         if (state.bubbles.has(String(d.message.id))) return;
+        state.idleAsked = false; // 用户开口 → 解除本轮闩锁
         {
           const rec = createBubble(d.message.id, 'user', { iso: d.message.created_at });
           rec.bubble.textContent = d.message.content;
@@ -384,9 +392,11 @@
         break;
       case 'ai:proactive': {
         const rec = ensureBubble(d.message_id);
-        const label = d.trigger === 'idle' ? 'AI 主动询问' : 'AI 主动发起';
+        const isIdle = d.trigger === 'idle';
+        const label = isIdle ? 'AI 主动询问' : 'AI 主动发起';
         addTag(rec, label, 'proactive');
-        setAIStatus('thinking', d.trigger === 'idle' ? 'AI 主动询问中…' : 'AI 主动发起对话…');
+        if (isIdle) state.idleAsked = true; // 本轮只问一次，界面同步收起倒计时
+        setAIStatus('thinking', isIdle ? 'AI 主动询问中…' : 'AI 主动发起对话…');
         break;
       }
       case 'ai:status': {
