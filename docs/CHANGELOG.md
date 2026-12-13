@@ -5,6 +5,29 @@
 
 ---
 
+## v2.4.0 — 真实大模型 API 配置链路（待密钥，真实调用未实测）（2026-12-13）
+
+### 已完成（不依赖密钥，均已验证）
+
+| 改动 | 作用 |
+|------|------|
+| `AIService._first_env()` | 同时支持 `ALCHEMYST_*` 与通用别名 `AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL` / `AI_MOCK`，`ALCHEMYST_*` 优先 |
+| `AIService.mock_reason` | 把「为什么没走真实 API」变成可查询字段：`hello` 帧、`note`、`/api/health` 均可见 |
+| `.env` | `ALCHEMYST_MOCK` 由 `true` 改为 `false`；无密钥仍自动进入模拟模式，填密钥后无需再改第二个开关 |
+| `.env.example` | 补全两套命名、SSE 流式接口要求、代理与费用提示；**不含任何真实密钥** |
+| `scripts/api_test.py` | 真实模式专用 5 项验收：连接 / 流式连续对话 / 上下文 / 插话中断 / 中断续答；不读取、不打印、不记录密钥；`mode != api` 时**明确拒绝执行** |
+
+### 刻意未完成（按用户要求暂停）
+
+真实模型 5 项验收**未执行**：本机 `.env` 的 `ALCHEMYST_API_KEY` 为空、进程环境变量未设置、
+运行中的服务 `mode=mock`。不编造配置、不伪造测试结果、不向任何模型服务发起过请求。
+等待本人提供密钥与服务端信息后，重启服务并执行 `python scripts/api_test.py`。
+
+> 原有 13 项 MOCK 验收仍为真实结果，见 `docs/test_results.json`；真实 API 链路的代码实现
+> 在 `backend/ai_service.py::_api_stream()`，但**从未实测**。
+
+---
+
 ## v2.3.0 — 空闲主动询问改为「一轮沉默只问一次」（2026-12-13）
 
 ### 问题定位

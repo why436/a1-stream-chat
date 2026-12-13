@@ -50,36 +50,48 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 ---
 
-## 2. 两种运行模式
+## 2. 两种运行模式与真实 API 配置
 
 | 模式 | 触发条件 | 行为 | 界面标识 |
 |------|----------|------|----------|
-| MOCK（默认） | `ALCHEMYST_API_KEY` 为空，或 `ALCHEMYST_MOCK=true` | 本地**确定性规则**：按输入关键词、句式（一句话 / 展开 / 步骤 / 为什么）、历史轮次与上一话题生成**不同回复**，再按 3 字符切块 + `await asyncio.sleep` 逐块输出；复现真实时序与取消点，**不调用任何外部 API、不具备语义理解** | 橙色「本地模拟流式」 |
-| API | 配置了密钥且 `ALCHEMYST_MOCK=false` | 调用 OpenAI 兼容 `/chat/completions`（`stream=true`），逐行解析 SSE 的 `delta.content` | 绿色「API · 模型名」 |
+| MOCK（默认） | 未配置 API Key，或 `ALCHEMYST_MOCK` / `AI_MOCK=true` | 本地**确定性规则**：按输入关键词、句式、历史轮次生成不同回复，按 3 字符切块逐块输出；**不调用任何外部 API、不具备语义理解** | 橙色「本地模拟流式」 |
+| API | 已配置密钥且两个 MOCK 开关均为 `false` | 调用 OpenAI 兼容 `/chat/completions`（`stream=true`），逐行解析 SSE 的 `delta.content`，每块立即经 WebSocket `ai:chunk` 下发并落库 | 绿色「API · 模型名」 |
 
-### 切换到真实 API
+`GET /api/health` 的 `mode` 与 `mock_reason` 会直接说明当前模式及「为什么没走真实 API」；`hello` 帧同样下发，界面徽章与后端判定始终一致。
 
-编辑 `.env`（该文件已在 `.gitignore` 中，**不会入库**）：
+### 需要的配置项
 
-```ini
-ALCHEMYST_API_KEY=sk-你的密钥
-ALCHEMYST_API_BASE=https://api.openai.com/v1   # DeepSeek / 通义兼容端点 / Ollama 亦可
-ALCHEMYST_MODEL=gpt-4o-mini
-ALCHEMYST_MOCK=false
-```
+项目原生命名是 `ALCHEMYST_*`，同时支持通用命名，两套等价、任选其一（`ALCHEMYST_*` 优先）：
 
-重启服务后 `/api/health` 的 `mode` 应变为 `api`。
-代码里没有硬编码密钥，全部经 `python-dotenv` 从环境变量读取；
-`hello` 帧下发的模式信息也**不包含密钥**。
+| 作用 | 项目原生命名 | 通用别名 | 必填 | 默认值 |
+|------|--------------|----------|------|--------|
+| API 密钥 | `ALCHEMYST_API_KEY` | `AI_API_KEY` | 真实模式必填 | 空 → 自动 MOCK |
+| 接口基地址 | `ALCHEMYST_API_BASE` | `AI_BASE_URL` | 建议 | `https://api.openai.com/v1` |
+| 模型名 | `ALCHEMYST_MODEL` | `AI_MODEL` | 建议 | `gpt-4o-mini` |
+| 强制模拟开关 | `ALCHEMYST_MOCK` | `AI_MOCK` | 否 | `false` |
+
+接口必须兼容 OpenAI `/chat/completions` 且支持 `stream=true` 的 SSE 流式返回；若上游不支持流式或调用失败，项目会显式报错，**不会用固定回复伪装成真实 AI**。
+
+### 切换到真实 API（5 步）
+
+1. 在**项目根 `.env`**（已被 `.gitignore` 排除，不会入库）填入真实密钥，保持 `ALCHEMYST_MOCK=false`；**不要把密钥贴进聊天、截图、提交记录，也不要写进 `frontend/` 任何文件**。
+2. 按服务商文档确认 `ALCHEMYST_API_BASE` 与 `ALCHEMYST_MODEL`；模板见 `.env.example`（不含真实密钥）。
+3. 重启服务：`python run.py`（`python-dotenv` 在后端启动时读取 `.env`）。
+4. 验证模式：`GET /api/health` → `mode=api`、`mock_reason=""`；界面徽章变绿。
+5. 跑真实模型验收：`python scripts/api_test.py`（5 项：连接 / 流式连续对话 / 上下文 / 插话中断 / 中断续答），结果写入 `docs/api_test_results.json`。脚本在 `mode=mock` 时会**明确拒绝执行**，不产生假成功结果。
+
+密钥只经 `python-dotenv` 进入后端进程内存，用于 `Authorization: Bearer` 请求头；`/api/health`、`hello` 帧、日志、数据库、前端 JS/HTML/CSS 均不含密钥。真实 API 模式下新建会话的 AI 主动问候也会发起一次调用，**可能产生费用**。
+
+> 诚实边界：真实 API 链路的代码已实现，但本机无密钥，**从未实测**；所有已记录的 13 项验收均在明确标注的 MOCK 模式下完成。
 
 ### 环境变量一览
 
-| 变量 | 默认值 | 说明 |
+| 变量（括号为等价别名） | 默认值 | 说明 |
 |------|--------|------|
-| `ALCHEMYST_API_KEY` | 空 | API 密钥；为空即进入 MOCK |
-| `ALCHEMYST_API_BASE` | `https://api.openai.com/v1` | OpenAI 兼容基地址 |
-| `ALCHEMYST_MODEL` | `gpt-4o-mini` | 模型名 |
-| `ALCHEMYST_MOCK` | `false` | 强制 MOCK 开关 |
+| `ALCHEMYST_API_KEY`（`AI_API_KEY`） | 空 | API 密钥；为空即进入 MOCK |
+| `ALCHEMYST_API_BASE`（`AI_BASE_URL`） | `https://api.openai.com/v1` | OpenAI 兼容基地址 |
+| `ALCHEMYST_MODEL`（`AI_MODEL`） | `gpt-4o-mini` | 模型名 |
+| `ALCHEMYST_MOCK`（`AI_MOCK`） | `false` | 强制 MOCK 开关 |
 | `IDLE_TIMEOUT_SECONDS` | `30` | 用户沉默多少秒后 AI 主动询问 |
 | `MOCK_CHUNK_DELAY` | `0.06` | MOCK 每块间隔秒数（越小越快） |
 | `MAX_MESSAGE_LENGTH` | `2000` | 单条消息上限 |
