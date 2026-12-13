@@ -6,6 +6,18 @@
 > 无大模型密钥也能完整演示：系统自动进入**明确标注的本地模拟流式模式**，
 > 界面顶部显示「本地模拟流式」徽章，不会冒充真实 API 调用。
 
+> 本题选做 **四、AI 应用软件 · A1 实时流式 AI 聊天系统（Alchemyst AI）**。
+
+---
+
+## 实际运行演示（GIF · 循环播放）
+
+![Alchemyst AI 实际运行演示：AI 主动发起 → 流式回复 → 用户插话中断并保留 → 深色模式 → 多会话切换](docs/demo.gif)
+
+动图由 `scripts/make_demo_gif.py` 驱动**真实 Edge 浏览器**打开真实服务，逐帧 `screenshot()` 录制，
+未绘制或合成任何界面元素；录制期间收到的 WebSocket 帧数与 `ai:chunk` 流式块计数见
+`docs/demo_evidence.json`。复现：`pip install playwright pillow` → 启动服务 → `python scripts/make_demo_gif.py`。
+
 ---
 
 ## 1. 快速开始（Windows + VS Code）
@@ -114,7 +126,12 @@ ALCHEMYST_MOCK=false
 │   ├── .gitkeep
 │   └── chat.db           运行时自动生成（不入库）
 ├── docs/                 架构 / 测试报告 / 答辩 / 变更日志 / GIF 指南 / 开发日志
-├── scripts/smoke_test.py 真实端到端验收脚本
+│   ├── demo.gif          实际运行演示动图（README 内嵌，已加白名单入库）
+│   ├── demo_evidence.json 录制期间的真实 WebSocket 帧统计
+│   └── screenshots/      3 张真实 AI 交流截图（README 最后一部分）
+├── scripts/
+│   ├── smoke_test.py     真实端到端验收脚本
+│   └── make_demo_gif.py  真实浏览器逐帧录制演示动图
 ├── .github/workflows/ci.yml   GitHub Actions 自动跑验收
 ├── run.py                一键启动
 ├── requirements.txt
@@ -152,7 +169,8 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 | 空闲主动询问 | `idle_watcher` 每秒扫描，超时以 `trigger=idle` 启动生成 | `docs/ARCHITECTURE.md` §6.3 |
 
 **答辩讲解材料**：`docs/DEFENSE.md`（逐模块代码解读、常见追问、演示脚本、竞品对标结论）。
-**演示 GIF 制作**：`docs/GIF_GUIDE.md`。**开发过程记录**：`docs/DEV_LOG.md`。
+**演示动图**：`docs/demo.gif`（已生成，见文首）；手工录制方法 `docs/GIF_GUIDE.md`，自动化录制脚本 `scripts/make_demo_gif.py`。
+**开发过程记录**：`docs/DEV_LOG.md`。
 
 ---
 
@@ -185,19 +203,27 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 
 ---
 
-## 9. 推送到 GitHub
+## 9. 提交与推送（考核要求）
+
+考核题目「提交要求」规定：创建**个人 Git 仓库**，提交源码、配置、运行结果及各题要求的材料，
+**保留真实开发提交记录**，仓库权限设为 **public**，考核结束前在群里给出仓库网址。
 
 ```bash
-git init
-git add .
-git commit -m "feat: Alchemyst AI real-time streaming chat system"
+# 1) 配置本人身份（提交记录须为本人，勿用占位身份）
+git config user.name  "你的 GitHub 用户名"
+git config user.email "你的 GitHub 绑定邮箱"
+
+# 2) 在 GitHub 网页端新建 public 仓库后关联并推送
 git remote add origin https://github.com/<你的用户名>/alchemyst-ai.git
 git branch -M main
 git push -u origin main
 ```
 
-`.gitignore` 已排除 `.env`、`data/*.db`、`__pycache__`、日志与 GIF/视频产物，
-**密钥和本地聊天数据不会被提交**。
+- `.gitignore` 排除 `.env`、`data/*.db`、`__pycache__`、日志与临时 GIF/视频；
+  唯一例外 `docs/demo.gif` 已加白名单（否则推送后 README 内嵌动图会 404、无法播放）。
+- 仓库不含任何 API 密钥；默认 MOCK 模式，考核人员无需密钥即可运行。
+- 推送前请确认文末 3 张 AI 交流截图为**本人真实记录**。
+- 推送后在群里提交 `https://github.com/<你的用户名>/alchemyst-ai` 供审阅。
 
 ---
 
@@ -207,3 +233,37 @@ git push -u origin main
 - 上下文取最近 20 条消息，未做 token 预算与长对话摘要压缩。
 - 无用户认证与多租户隔离。
 - MOCK 模式是规则模板，不具备语义理解，仅用于验证流式 / 中断链路；真实 API 链路在本机无密钥，**未做真实调用验证**（详见 `docs/TEST_REPORT.md` §5）。
+
+---
+
+## 11. 与 AI 的真实交流记录（3 张截图）
+
+> 按考核题目「提交要求」第 2 条，本部分置于 README **最后一部分**。
+> 3 张均为本人与 AI 的真实对话长截图（原图存于 `docs/screenshots/`，未修改、未合成、未伪造），
+> 每张都同时包含本人提出的思路、判断或改进方案以及 AI 的回复，用于体现独立思考。
+> 长图请在页面中滚动查看。
+
+### 11.1 架构设计：从初步技术选型到分层方案
+
+本人先给出 FastAPI / WebSocket / 原生前端 / SQLite 的初步选型与串行架构思路，
+AI 回复展开五层划分、依赖倒置与 framework-agnostic 核心逻辑，并给出分层架构图；
+本项目 `backend/` 四模块拆分沿用了这一分层思路。
+
+![真实交流记录 1 · 架构设计](docs/screenshots/01-architecture-design.jpg)
+
+### 11.2 插话中断：主动发现并发问题并提出取消方案
+
+本人主动指出「AI 生成长回复时用户插话，旧回复会继续生成、新旧混杂」这一核心风险，
+并提出「asyncio 异步任务 + 每会话记录当前任务 + 新消息到达时取消旧任务」的初步方案；
+AI 回复进一步讨论代际失效、单一出口与并发临界区。
+对应实现见 `websocket_handler.py::_cancel_active`，以及 `docs/CHANGELOG.md` 里 v1→v2 的并发缺陷修复。
+
+![真实交流记录 2 · 插话中断机制](docs/screenshots/02-interruption-mechanism.jpg)
+
+### 11.3 测试与优化：主动设计异常场景而非只做功能测试
+
+本人在第一版完成后明确「不想只进行普通的功能测试，还希望验证异常情况是否可靠」，
+并逐项列出待测功能与异常场景；AI 回复给出测试设计 v2 与 README 报告模板建议。
+落地结果见 `scripts/smoke_test.py` 的 13 个真实 WebSocket 用例与 `docs/TEST_REPORT.md`。
+
+![真实交流记录 3 · 测试与优化](docs/screenshots/03-testing-and-optimization.jpg)
