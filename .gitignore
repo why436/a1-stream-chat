@@ -32,3 +32,7 @@ Thumbs.db
 *.gif
 *.mp4
 *.log
+# README 内嵌的实际运行演示 GIF 必须入库，否则推送后图片 404、无法播放
+!docs/demo.gif
+# 工作区元数据不属于提交材料
+.workbuddy/
