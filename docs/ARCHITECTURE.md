@@ -117,7 +117,7 @@ Alchemyst-AI/
 | `pong` | — | 心跳响应 |
 | `session:list` | `sessions[]` | 会话列表 |
 | `session:created` | `session{}` | 新会话对象，前端随后自动 switch |
-| `history` | `session_id`, `messages[]` | 全量历史（含 `interrupted` 标记的消息） |
+| `history` | `session_id`, `messages[]`, `awaiting_user_reply` | 全量历史（含 `interrupted` 标记的消息）+ 本轮是否已主动询问，供前端同步倒计时 |
 | `message:user` | `message{}` | 用户消息回显（服务端分配的 id 与时间戳） |
 | `ai:status` | `session_id`, `message_id`, `status` | `thinking` / `streaming` / `done` / `interrupted` / `idle` |
 | `ai:chunk` | `session_id`, `message_id`, `delta` | **一个增量文本块**，前端追加到对应气泡 |
@@ -252,9 +252,9 @@ sequenceDiagram
     L->>W: 启动时 create_task(idle_watcher)
     loop 每 1 秒
         W->>S: 读取 last_activity / 连接数 / 活跃任务
-        alt 超时且有连接且无任务且已过冷却
+        alt 超时且有连接且无任务且本轮未问过
             W->>A: start_generation(trigger=idle)
-            W-->>S: 重置 last_activity 与 last_proactive
+            W-->>S: 置位 awaiting_user_reply 闩锁，本轮不再发问
             A-->>W: 流式询问消息（同样可被插话取消）
         end
     end

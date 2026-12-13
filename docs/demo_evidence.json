@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-12-13T20:16:14",
+  "generated_at": "2026-12-13T20:27:09",
   "page_url": "http://127.0.0.1:8000",
   "renderer": "Microsoft Edge (headless, Playwright)",
   "capture_method": "逐帧 page.screenshot() 真实页面，未绘制或合成任何界面元素",
   "captured_frames": 41,
-  "gif_frames": 35,
+  "gif_frames": 39,
   "frame_duration_ms": 150,
-  "ws_frames_received": 122,
-  "ws_ai_chunk_frames": 101,
+  "ws_frames_received": 165,
+  "ws_ai_chunk_frames": 137,
   "phases": [
     {
       "phase": "01_ai_proactive_streaming",
       "frames": 10,
-      "status": "历史已加载"
+      "status": "AI 正在回复…"
     },
     {
       "phase": "02_user_message_streaming",
@@ -40,5 +40,5 @@
       "status": "历史已加载"
     }
   ],
-  "gif_bytes": 1523125
+  "gif_bytes": 1570768
 }

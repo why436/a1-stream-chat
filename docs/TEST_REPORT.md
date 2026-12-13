@@ -40,7 +40,7 @@ python scripts/smoke_test.py
 | C08 | 断线重连 + 持久化 | 关闭 WS 后重连，完整恢复 7 条消息，中断标记仍在，`test_chat.db` 存在 | PASS |
 | C09 | 时间戳 / 顺序 / 状态 | 7 条消息 ISO 时间戳合法，自增 id 严格递增，状态值合法 | PASS |
 | C10 | 异常输入 | 空消息、纯空白、2500 字符超长、未知帧类型、畸形 JSON、不存在的会话、心跳共 7 项均正确响应；用户历史未被污染 | PASS |
-| C11 | 空闲主动询问 | 静默 6s（阈值 3s）后 AI 主动流式询问，且该会话 `role='user'` 消息数为 0 | PASS |
+| C11 | 空闲主动询问 | 静默 6s（阈值 3s）后 AI 主动流式询问，且该会话 `role='user'` 消息数为 0；再静默 15s，AI 消息数保持 2（greeting + 1 次询问），不刷屏 | PASS |
 | C12 | 深色模式 / 界面 | CSS 变量 + `localStorage` 持久化 + `textContent` 防 XSS + 重连逻辑在源码中确认 | PASS |
 | C13 | 数据库结构 | `journal_mode=wal`，sessions 4 列 / messages 7 列，`idx_messages_session_id` 索引存在 | PASS |
 

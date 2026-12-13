@@ -166,7 +166,7 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 | 数据库设计 | `sessions` + `messages`，消息状态机 `streaming → complete / interrupted` | `docs/ARCHITECTURE.md` §5 |
 | AI 流式输出 | SSE 逐块读取，不等整段生成；每个 `await` 都是取消点 | `docs/ARCHITECTURE.md` §7 |
 | 插话中断 | `asyncio.Task.cancel()` → `CancelledError` → 取消方定稿保留 → 重建上下文 → 新任务 | `docs/ARCHITECTURE.md` §6.2（时序图） |
-| 空闲主动询问 | `idle_watcher` 每秒扫描，超时以 `trigger=idle` 启动生成 | `docs/ARCHITECTURE.md` §6.3 |
+| 空闲主动询问 | `idle_watcher` 每秒扫描，超时以 `trigger=idle` 启动生成；`awaiting_user_reply` 闩锁保证一轮沉默只问一次 | `docs/ARCHITECTURE.md` §6.3 |
 
 **答辩讲解材料**：`docs/DEFENSE.md`（逐模块代码解读、常见追问、演示脚本、竞品对标结论）。
 **演示动图**：`docs/demo.gif`（已生成，见文首）；手工录制方法 `docs/GIF_GUIDE.md`，自动化录制脚本 `scripts/make_demo_gif.py`。
@@ -185,7 +185,7 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 7. 切换深色模式 → 刷新后仍为深色。
 8. 打开两个标签页 → 同一会话的消息会同步广播。
 9. 断开服务端（Ctrl+C）→ 界面显示「Ns 后重连」；重启服务后自动恢复。
-10. **验证不是死数据**：连发三条不同问题（如「讲讲 WebSocket 握手」「今天天气怎么样」「用一句话解释 SQLite 事务」），回复的主题、句式与「第 N 轮 / 上一轮话题」都会随之变化；DevTools → Network → WS 可看到逐块 `ai:chunk` 帧。
+10. **验证不是死数据**：连发三条不同问题（如「讲讲 WebSocket 握手」「今天天气怎么样」「用一句话解释 SQLite 事务」），回复的主题、句式与「第 N 轮 / 上一轮话题」都会随之变化；DevTools → Network → WS 可看到逐块 `ai:chunk` 帧。另：页面挂着不说话，AI 一轮沉默只主动问一次，状态栏会改为「已主动询问，等你回复」，不会刷屏。
 
 ---
 
@@ -198,7 +198,7 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 | 页面能开但一直「连接中」 | 确认 `/ws` 路由可达；不要用 `file://` 直接打开 `index.html`，必须经 HTTP 服务 |
 | 没有密钥却显示 API 模式 | 检查 `.env` 中 `ALCHEMYST_MOCK` 与 `ALCHEMYST_API_KEY`，改完需重启服务 |
 | AI 输出太快来不及插话 | 调大 `MOCK_CHUNK_DELAY`（如 `0.12`） |
-| 等不到 AI 主动询问 | 调小 `IDLE_TIMEOUT_SECONDS`（如 `8`），注意冷却时间为阈值的 2 倍 |
+| 等不到 AI 主动询问 | 调小 `IDLE_TIMEOUT_SECONDS`（如 `8`）；**一轮沉默只问一次**，问过以后要等用户再发言才会重新计时，页面挂着不会刷屏 |
 | 数据库残留「生成中」消息 | 服务启动时 `repair_streaming_messages()` 会自动修复，无需手工处理 |
 | 真实 API 报错 | 前端会收到 `AI_UPSTREAM_ERROR` 并保留已生成部分；检查密钥、基地址、模型名与网络，**系统不会静默降级伪造成功** |
 

@@ -88,7 +88,7 @@
 
 | 代码 | 作用 |
 |------|------|
-| `SessionRuntime` | 每会话独立状态：连接集合、当前生成任务、生成态、互斥锁、`last_activity`、`last_proactive` |
+| `SessionRuntime` | 每会话独立状态：连接集合、当前生成任务、生成态、互斥锁、`last_activity`、`last_proactive`、`awaiting_user_reply` 闩锁 |
 | `handle()` | `accept()` → 发 `hello` → 循环 `ws.receive()` 分派 text/bytes/disconnect → `finally` 解绑连接。**生成任务与连接解绑**，断线不影响任务跑完落库 |
 | `_ensure_greeting()` | 空会话自动 `trigger=greeting` → **需求 1：AI 主动发起** |
 | `_on_message_send()` | ① 校验空消息/超长 ② 用户消息落库并广播 ③ `_cancel_active()` ④ 读历史 ⑤ 构造上下文 ⑥ 启动新任务 |
@@ -96,7 +96,7 @@
 | `_generate()` | 广播 `thinking` → `async for delta` → 每块 `append_message_content` + `ai:chunk` → `ai:done` + `status done`；`except asyncio.CancelledError: raise`（收尾交给取消方） |
 | `_cancel_active()` | **本项目最关键函数**：先捕获 `state` 引用 → `task.cancel()` → `await task` → 定稿 `interrupted` → 广播 `ai:interrupted` → 返回已生成文本 |
 | `_on_task_done()` | 清理注册表并检索异常，避免 "Task exception was never retrieved" |
-| `idle_watcher()` | 每秒扫描：有连接 + 无活跃任务 + 超时 + 冷却已过 + 会话非空 → `trigger=idle` 启动主动询问 |
+| `idle_watcher()` | 每秒扫描：有连接 + 无活跃任务 + 超时 + 本轮未问过 + 会话非空 → `trigger=idle` 启动主动询问并置位 `awaiting_user_reply` 闩锁 |
 | `broadcast()` | 同会话所有连接广播，单连接失败只移除它自己 |
 
 **讲解话术（建议按这个顺序讲 3 分钟）**：
@@ -180,7 +180,7 @@
 | 没有密钥时是不是在"假装调 API"？ | 不是。`AIService.mock` 分支不发任何 HTTP 请求，`hello` 帧、界面徽章、README、测试报告四处标注；真实 API 链路因本机无密钥**未实测**，报告 §5 明示 |
 | 密钥会不会泄露？ | `.env` 在 `.gitignore`；代码无默认值；`describe()` 下发的信息不含 key；SQL 全参数绑定；前端全 `textContent` |
 | 为什么用 SQLite 不用 Redis/Postgres？ | 单机演示、零运维、文件即数据库；`doc` 里也说明了多机部署需外部任务协调 |
-| 空闲询问会不会刷屏？ | `last_proactive` 冷却 = 阈值 × 2；且要求有连接、无活跃任务、会话非空 |
+| 空闲询问会不会刷屏？ | 不会：`awaiting_user_reply` 闩锁保证一轮沉默只问一次，用户再次发言才复位；另要求有连接、无活跃任务、会话非空。C11 会再静默 15s 断言 AI 消息数不变 |
 | 深色模式怎么做到一键换肤？ | 所有颜色走 CSS 变量，只切换 `<html data-theme>`，`localStorage` 记住偏好 |
 | 这个系统能上生产吗？ | 不能直接用：单进程任务表、无认证、无 token 预算、MOCK 无语义。定位是教学/考核演示，局限在 README §10 明示 |
 
@@ -223,7 +223,7 @@
 | 打断 | 「停止生成」按钮，主要目的是终止 | **插话即取消**，无需额外按钮；`message:send` 复用为插话信号 |
 | 已生成内容 | 通常整段保留或丢弃，不参与后续推理 | **逐块落库** + `status=interrupted` + `meta.interrupted_at`，并作为下一轮上下文输入 |
 | 续答 | 用户重新提问，从零开始 | 系统显式注入「被打断的位置 + 新输入」，要求模型自然接续且不重复 |
-| AI 主动性 | 一般由用户先开口 | 空会话 **greeting** + 沉默 **idle** 主动询问，且带冷却避免刷屏 |
+| AI 主动性 | 一般由用户先开口 | 空会话 **greeting** + 沉默 **idle** 主动询问，闩锁保证一轮只问一次、不刷屏 |
 | 可讲解性 | 机制黑盒 | 气泡显示块数与耗时、顶部空闲倒计时、13 项自动化验收、架构图/时序图齐全 |
 | 可运行性 | 需要账号 / 密钥 / 联网 | **无密钥 MOCK 模式**完整跑通全部交互；密钥只走环境变量 |
 
