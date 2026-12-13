@@ -1,0 +1,88 @@
+{
+  "timestamp": "2026-12-13 19:10:42",
+  "mode": "mock (无密钥，明确标注的本地模拟流式)",
+  "base_url": "http://127.0.0.1:8765",
+  "total": 13,
+  "passed": 13,
+  "failed": 0,
+  "results": [
+    {
+      "id": "C01",
+      "name": "静态资源与健康检查",
+      "passed": true,
+      "detail": "首页/CSS/JS 均 200，/api/health mode=mock"
+    },
+    {
+      "id": "C02",
+      "name": "WebSocket 连接与 MOCK 模式标识",
+      "passed": true,
+      "detail": "hello: mode=mock, model=local-mock-stream, idle_timeout=3.0s"
+    },
+    {
+      "id": "C03",
+      "name": "AI 主动发起对话 + 流式输出",
+      "passed": true,
+      "detail": "空会话自动触发 greeting，44 个增量块，共 130 字"
+    },
+    {
+      "id": "C04",
+      "name": "用户消息流式回复 / 状态机 / 时间戳",
+      "passed": true,
+      "detail": "thinking→streaming→done 齐全，52 块，时间戳 2026-12-13T11:10:30"
+    },
+    {
+      "id": "C05",
+      "name": "插话取消任务 / 保留已生成部分 / 续答",
+      "passed": true,
+      "detail": "旧任务取消成功：保留 12 字，DB status=interrupted，新回复 #38 已接续"
+    },
+    {
+      "id": "C06",
+      "name": "历史 + 打断位置 + 新输入的上下文重建",
+      "passed": true,
+      "detail": "build_messages() 生成 4 条上下文，含打断标记与用户新输入"
+    },
+    {
+      "id": "C07",
+      "name": "多会话创建 / 切换 / 历史隔离",
+      "passed": true,
+      "detail": "会话数=2，切回 A 恢复 7 条消息（含 interrupted）"
+    },
+    {
+      "id": "C08",
+      "name": "断线重连 / SQLite 持久化",
+      "passed": true,
+      "detail": "断线重连后完整恢复 7 条消息，中断标记仍在，DB=test_chat.db"
+    },
+    {
+      "id": "C09",
+      "name": "时间戳 / 历史顺序 / 状态合法性",
+      "passed": true,
+      "detail": "7 条消息时间戳与自增 id 顺序均合法"
+    },
+    {
+      "id": "C10",
+      "name": "空消息 / 异常帧 / 断连处理",
+      "passed": true,
+      "detail": "空消息/超长/未知帧/畸形 JSON/不存在会话/心跳 共 7 项均正确响应，历史未被污染"
+    },
+    {
+      "id": "C11",
+      "name": "长时间无输入 → AI 主动询问",
+      "passed": true,
+      "detail": "静默 6.0s 后 AI 主动流式询问：发现你有一会儿没说话了，还在吗？可能是我刚才讲得…"
+    },
+    {
+      "id": "C12",
+      "name": "深色模式与界面（静态源码检查）",
+      "passed": true,
+      "detail": "深浅色 CSS 变量 / localStorage 持久化 / textContent 防 XSS / 重连 均在源码中确认"
+    },
+    {
+      "id": "C13",
+      "name": "数据库表结构与 WAL 模式",
+      "passed": true,
+      "detail": "journal_mode=wal，sessions 4 列 / messages 7 列，索引齐全"
+    }
+  ]
+}

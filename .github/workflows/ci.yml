@@ -1,0 +1,28 @@
+name: smoke-test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Syntax check
+        run: |
+          python -m compileall -q backend scripts run.py
+          node --check frontend/app.js
+
+      # 真实启动服务、真实 WebSocket 连接、真实读写 SQLite；无密钥走 MOCK 模式
+      - name: End-to-end WebSocket test
+        run: python scripts/smoke_test.py
