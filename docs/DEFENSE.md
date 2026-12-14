@@ -91,25 +91,32 @@
 | `SessionRuntime` | 每会话独立状态：连接集合、当前生成任务、生成态、互斥锁、`last_activity`、`last_proactive`、`awaiting_user_reply` 闩锁 |
 | `handle()` | `accept()` → 发 `hello` → 循环 `ws.receive()` 分派 text/bytes/disconnect → `finally` 解绑连接。**生成任务与连接解绑**，断线不影响任务跑完落库 |
 | `_ensure_greeting()` | 空会话自动 `trigger=greeting` → **需求 1：AI 主动发起** |
-| `_on_message_send()` | ① 校验空消息/超长 ② 用户消息落库并广播 ③ `_cancel_active()` ④ 读历史 ⑤ 构造上下文 ⑥ 启动新任务 |
+| `_on_message_send()` | ① 校验空消息/超长 ② 用户消息落库并广播 ③ `_cancel_active_locked()` ④ 读历史 ⑤ 构造上下文 ⑥ 启动新任务 |
 | `start_generation()` | `asyncio.Lock` + `task` 双重保证同会话只一个生成任务；插入 `streaming` 占位；`create_task(_generate)` + done_callback |
 | `_generate()` | 广播 `thinking` → `async for delta` → 每块 `append_message_content` + `ai:chunk` → `ai:done` + `status done`；`except asyncio.CancelledError: raise`（收尾交给取消方） |
-| `_cancel_active()` | **本项目最关键函数**：先捕获 `state` 引用 → `task.cancel()` → `await task` → 定稿 `interrupted` → 广播 `ai:interrupted` → 返回已生成文本 |
+| `_cancel_active_locked()` | **本项目最关键函数**（调用方持有 `rt.lock`）：先捕获 `state` 并把 `rt.task` / `rt.state` 置 `None` → 置 `state.cancelled` → `task.cancel()` → 锁内 `await task` → 定稿 `interrupted` → 广播 `ai:interrupted` → 返回已生成文本 |
 | `_on_task_done()` | 清理注册表并检索异常，避免 "Task exception was never retrieved" |
 | `idle_watcher()` | 每秒扫描：有连接 + 无活跃任务 + 超时 + 本轮未问过 + 会话非空 → `trigger=idle` 启动主动询问并置位 `awaiting_user_reply` 闩锁 |
 | `broadcast()` | 同会话所有连接广播，单连接失败只移除它自己 |
 
 **讲解话术（建议按这个顺序讲 3 分钟）**：
-1. "一次 AI 回复 = 一个 `asyncio.Task`，注册表 `active_tasks[session_id]` 保证同会话互斥。"
+1. "一次 AI 回复 = 一个 `asyncio.Task`，`SessionRuntime.task` 持有它，配合会话命令锁 `rt.lock` 保证同会话互斥。全项目只有两把锁，顺序固定为 `rt.lock → _registry_lock`。"
 2. "`task.cancel()` 不会强杀协程，它只在下一个 `await` 注入 `CancelledError`。我们的取消点就在 SSE 读取 / `asyncio.sleep`。"
-3. "任务内捕获到取消只做 `raise`，**真正的收尾由取消发起方做**：等旧任务彻底结束后，把 `chunks` 拼起来落库为 `interrupted` 并广播。这样既不会在被取消的任务里 `await`（有二次取消风险），也保证旧任务写完才启动新任务，不会并发写同一行。"
+3. "任务内捕获到取消只做 `raise`，**真正的收尾由取消发起方做**：在同一个 `rt.lock` 临界区里等旧任务彻底结束，把 `chunks` 拼起来落库为 `interrupted` 并广播，再启动新任务。用户消息落库、取消、启动三步是**一条原子命令**，并发插话不会出现消息落库却没回复。"
 4. "返回的这段文本就是『被打断的位置』，连同历史和新的用户消息一起交给 `build_messages()`，新任务自然接续。"
 
 **必讲的踩坑（很能体现工程能力）**：
 > 首轮测试 C05 失败。根因是 `asyncio.Task` 的 done_callback **先于** `await task` 的唤醒被调度，
-> 回调把 `rt.state` 置空，取消方再读就丢了 `chunks`。
-> 修复：`_cancel_active()` 在 `cancel()` 之前先 `state = rt.state` 捕获局部引用。
-> 这是"看得见结果、说得清原因"的并发 bug，详见 `docs/CHANGELOG.md`。
+> 回调把 `rt.state` 置空，取消方再读就丢了 `chunks`。修复是取消前先捕获局部引用；
+> v2.7 进一步改为先在锁内把 `rt.task` / `rt.state` 置 `None` 再 `cancel()`，
+> 使回调的 identity CAS 落空，既不丢片段也不会误清新任务。
+>
+> 答辩反馈又指出「并发控制不合理、有的用一把锁有的用两把锁、前端会画一个会话却显示另一个会话内容」。
+> 核查属实：原先只有 `start_generation()` 取锁，取消 / done-callback / idle / 删除都裸写同一份状态；
+> 「取消 → 启动」还跨多个 `await`；前端除 `history` 外不校验 `session_id`。
+> v2.7 统一为两层锁 + 固定锁序 + 帧归属双端校验，并用 `scripts/concurrency_test.py`
+> 6 项真实压力测试（多连接并发插话 / 帧隔离 / 快速切换 / 删除竞态 / 多连接广播 / 浏览器串台）验证，
+> 详见 `docs/CONCURRENCY.md` 与 `docs/CHANGELOG.md` v2.7.0。
 
 ---
 
@@ -118,7 +125,8 @@
 | 代码 | 作用 |
 |------|------|
 | `connect()` / `scheduleReconnect()` | WS 建立、指数退避重连、重连后重新拉列表与当前会话历史 |
-| `handle(frame)` | 按 `type` 分派 12 类服务端帧；`hello` 显示模式徽章与空闲阈值 |
+| `handle(frame, ws)` | 按 `type` 分派 12 类服务端帧；开头统一校验连接实例与 `session_id` 归属，丢弃旧连接 / 别的会话帧；`hello` 显示模式徽章与空闲阈值 |
+| `resetViewState()` | 切换会话时清空气泡、生成中 / 失败 / 主动询问状态，避免 A 的状态栏显示在 B 上 |
 | `createBubble()` / `appendDelta()` / `finalizeBubble()` | 按 `message_id` 找到气泡，`textContent` 追加增量；`caret` 光标 + 三点思考动画 |
 | `updateSendButton()` | AI 生成中把按钮变成「插话发送」，**输入框永不禁用** |
 | `ai:interrupted` 分支 | 气泡定格 + 加「已中断 · 已保留」标签 |
@@ -126,7 +134,7 @@
 | `scroll` 监听 | 用户上翻时暂停自动滚动并显示「回到最新」 |
 | `initTheme()` | `data-theme` + `localStorage` 持久化 |
 
-**讲解话术**："前端连用户消息都不自己上屏，而是等服务端 `message:user` 回显，所以顺序、id、时间戳全以服务端为准，刷新和重连都不会错位。所有用户内容用 `textContent` 写入，从根上避免 XSS。"
+**讲解话术**："前端连用户消息都不自己上屏，而是等服务端 `message:user` 回显，所以顺序、id、时间戳全以服务端为准，刷新和重连都不会错位。所有用户内容用 `textContent` 写入，从根上避免 XSS。每帧还会校验 `session_id` 是否属于当前会话，因此生成中切会话不会把 A 的内容画到 B 的界面上（P06 用真实浏览器验证过）。"
 
 ---
 
@@ -145,7 +153,7 @@
 
 ### 3.3 为什么中断收尾放在取消方？
 - 被取消任务内继续 `await` 可能遭遇二次取消或不可预期调度；
-- 由 `_cancel_active()` 在 `await task` 之后统一做 DB 定稿 + 广播，既安全又保证顺序（先收尾、后起新任务）。
+- 由 `_cancel_active_locked()` 在 `await task` 之后统一做 DB 定稿 + 广播，既安全又保证顺序（先收尾、后起新任务）。
 
 ### 3.4 已生成部分为什么不丢？
 - 每个 chunk 都执行 `UPDATE content = content || ?`，不是只在结束时写一次；
@@ -172,8 +180,10 @@
 |------|----------|
 | 插话时旧任务真的停了吗？怎么证明？ | C05 测试：等第 4 个 chunk 后插话，旧气泡不再增长，DB 行 `status=interrupted` 且 `meta.reason=user_interrupt`，新回复 `message_id` 更大 |
 | 取消会不会丢掉已经生成的字？ | 不会。每块都原子追加落库；`finalize_message` 只改状态 |
-| 新回复怎么知道前面说到哪？ | `_cancel_active()` 返回片段 → `ReplyContext.interrupted_content` → `build_messages()` 在系统提示里写入片段，并在被打断的 assistant 消息后加标记 |
-| 两个标签页同时操作同一会话会怎样？ | 连接按 `session_id` 分组广播；`active_tasks` 按会话互斥 + `asyncio.Lock`，不会起两个生成任务 |
+| 新回复怎么知道前面说到哪？ | `_cancel_active_locked()` 返回片段 → `ReplyContext.interrupted_content` → `build_messages()` 在系统提示里写入片段，并在被打断的 assistant 消息后加标记 |
+| 两个标签页同时操作同一会话会怎样？ | 连接按 `session_id` 分组广播；`SessionRuntime.task` + `rt.lock` 按会话互斥，不会起两个生成任务；P05 实测两连接收到完全相同的增量块序列 |
+| 并发控制会不会「有的地方一把锁、有的两把锁」？ | v2.7 已统一：只有 L1 会话命令锁与 L2 注册表锁，锁序固定 `L1 → L2`，L2 内绝不取 L1；`_generate` 不取锁，唯一免锁写是同步 done-callback 的 identity CAS（无 await）。各路径锁使用对照见 `docs/CONCURRENCY.md` §4 |
+| 切换会话时会不会画出别的会话的内容？ | 不会：服务端 `broadcast()` 按 `_bindings` 逐连接二次校验并给会话帧补 `session_id`，前端 `handle()` 统一校验帧归属与连接实例，`switchSession()` 重置生成中/失败/闩锁状态。P03、P06 用 WS 帧与真实浏览器 DOM 双重验证 |
 | 用户断网时 AI 还在生成吗？ | 在。生成任务与连接解绑，继续跑完并落库；重连后 `history` 能看到完整回复 |
 | 为什么每块都写数据库？ | 保证被打断 / 进程强杀时已生成文本不丢；WAL 让高频写不阻塞读 |
 | 真实 API 怎么接？ | OpenAI 兼容 `/chat/completions` + `stream:true`；改 `.env` 的 Key / `AI_PROVIDER` / `*_MODEL` 即可，SSE 解析已实现并经真实智谱 8/8 验收 |
@@ -262,9 +272,9 @@
 ## 8. 假设与局限（主动说明，别等老师问）
 
 - **假设**：单机单进程、无用户体系、同一会话可被多个标签页同时观看；本机已配置智谱 Key 并运行真实模式，无密钥时自动降级为 MOCK。
-- **局限 1**：`active_tasks` 是进程内内存表，多 worker / 多机部署需 Redis 等外部协调。
+- **局限 1**：`SessionRuntime` 任务状态与两层锁是进程内内存对象，多 worker / 多机部署需 Redis 等外部协调（锁序与边界见 `docs/CONCURRENCY.md` §6）。
 - **局限 2**：上下文取最近 20 条，无 token 预算与长对话摘要。
 - **局限 3**：空闲判定基于"最后一条用户/AI 消息时间"，不感知打字状态。
 - **局限 4**：MOCK 是明确标注的占位流，只回显输入/轮次/打断位置，无语义理解；真实 API 已在**智谱 glm-4.7** 上 8/8 实测，但 DeepSeek 预设与其他模型未逐一真实调用，见 `docs/TEST_REPORT.md` §5/§7。
 - **局限 5**：C12 深色模式是静态源码检查，浏览器视觉效果需手工确认（README §7 清单）。
-- **可演进方向**：把任务表换成 Redis Pub/Sub、加 token 预算与摘要、加用户认证、接入真实全双工语音模型。
+- **可演进方向**：把进程内任务注册表与锁换成 Redis Pub/Sub / 分布式锁、加 token 预算与摘要、加用户认证、接入真实全双工语音模型。

@@ -97,13 +97,15 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 | 代码检查 | `python -m compileall -q backend scripts run.py` / `node --check frontend/app.js` | 通过 | 只证明语法正确 |
 | 模拟模式回归 | `python scripts/smoke_test.py` | **13/13 通过** | 独立测试库 + 强制 MOCK，验证 WS / 插话 / 持久化等 13 项功能 |
 | 注入测试（模拟故障） | `python scripts/error_injection_test.py` | **7/7 通过** | 本地假上游，验证 401 / 402 / 429 / 500 / 非 SSE / 空流 / 断连时错误帧明确且脱敏；**不是真实 API 测试** |
+| 并发与会话归属专项 | `python scripts/concurrency_test.py` | **6/6 通过（本机含浏览器层）** | 多连接并发插话 / 双会话帧隔离 / 生成中快速切换 / 删除竞态 / 多连接广播一致 / Playwright 浏览器串台；结果 `docs/concurrency_test_results.json`，CI 上浏览器层明确 SKIPPED |
 | 真实大模型 API 测试 | `python scripts/api_test.py` | **8/8 通过（真实智谱 glm-4.7）** | 配置+模型可用 / 连接且密钥不下发 / 真实 SSE 逐块 / 3 条不同输入动态回复 / 多轮上下文记忆「蓝鲸」 / 插话中断且无过期块 / 打断位置续答 / 重连历史保留。结果 `docs/api_test_results.json`（`status=EXECUTED`） |
 | 真实 API 失败链路验证 | 直连上游 + WS 探针 + Playwright/Edge | **R01~R08 见 `docs/real_api_probe_results.json`** | 失效 Key 时期：3 次独立上游探测均 401；真实 WS 错误帧带 `code`/`hint`/`provider`/`partial_saved` 且不含密钥；浏览器显示中文 toast 与「生成失败」状态，console 0 错误。有效 Key 时期浏览器实测：绿色徽章、42 块真实流式回复、console 0 错误 |
 
 > 诚实边界：以上 8/8 是**向智谱官方端点发起真实调用**的结果，不是模拟或注入测试；
-> 模拟回归 13/13、注入测试 7/7 属于另外两层，互不混称。
-> 期间真实发生过 1 次 400/1214、2 次上游 `Connection error.` 与 1 次测试脚本竞态，
-> 均在 `docs/TEST_REPORT.md` §4/§6/§7 与 `docs/CHANGELOG.md` 如实记录并给出修复，
+> 模拟回归 13/13、注入测试 7/7、并发专项 6/6 属于另外三层，互不混称。
+> 期间真实发生过 1 次 400/1214、2 次上游 `Connection error.`、1 次测试脚本竞态，
+> 以及答辩反馈指出的并发锁不一致与前端会话串台（v2.7 重构，见 `docs/CONCURRENCY.md`），
+> 均在 `docs/TEST_REPORT.md` §4/§6~§8 与 `docs/CHANGELOG.md` 如实记录并给出修复，
 > 没有静默降级、没有删改失败记录、没有伪造任何结果。
 
 ### 环境变量一览
@@ -195,12 +197,13 @@ python scripts/smoke_test.py
 
 连接已经运行的服务：`python scripts/smoke_test.py --external --url http://127.0.0.1:8000 --idle-wait 15`。
 
-GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflows/ci.yml`）。
+GitHub Actions 会在每次 push 自动执行同一套验收与并发专项（`.github/workflows/ci.yml`）。
 
-另有两组脚本，四层测试的区分见 §2：
+另有三组脚本，五层测试的区分见 §2：
 
 ```bash
 python scripts/error_injection_test.py   # 本地假上游：7 项 API 异常提示（非真实 API 测试）
+python scripts/concurrency_test.py       # 并发锁序 / 插话原子性 / 会话串台：6 项压力测试
 python scripts/api_test.py               # 真实 API 8 项验收；非 mode=api 时明确拒绝执行
 ```
 
@@ -216,6 +219,7 @@ python scripts/api_test.py               # 真实 API 8 项验收；非 mode=api
 | AI 流式输出 | SSE 逐块读取，不等整段生成；每个 `await` 都是取消点 | `docs/ARCHITECTURE.md` §7 |
 | 插话中断 | `asyncio.Task.cancel()` → `CancelledError` → 取消方定稿保留 → 重建上下文 → 新任务 | `docs/ARCHITECTURE.md` §6.2（时序图） |
 | 空闲主动询问 | `idle_watcher` 每秒扫描，超时以 `trigger=idle` 启动生成；`awaiting_user_reply` 闩锁保证一轮沉默只问一次 | `docs/ARCHITECTURE.md` §6.3 |
+| 并发控制与会话归属 | 两把锁固定锁序（会话命令锁 → 注册表锁），插话「取消+启动」同一临界区；帧带 `session_id` 双端校验 | `docs/CONCURRENCY.md`（缺陷清单 / 锁序图 / 6 项压力测试） |
 
 **答辩讲解材料**：`docs/DEFENSE.md`（逐模块代码解读、常见追问、演示脚本、竞品对标结论）。
 **演示动图**：`docs/demo.gif`（已生成，见文首）；手工录制方法 `docs/GIF_GUIDE.md`，自动化录制脚本 `scripts/make_demo_gif.py`。
@@ -286,7 +290,7 @@ GitHub Actions 自动验收已随 push 触发；考核结束前在群里给出�
 
 ## 10. 已知局限
 
-- 单进程内存任务表：多 worker / 多机部署需引入 Redis 等外部协调，本项目定位为单机教学与考核演示。
+- 单进程内存任务表与两层锁（`rt.lock` / `_registry_lock`）：多 worker / 多机部署需引入 Redis 等外部协调，本项目定位为单机教学与考核演示；锁序与边界见 `docs/CONCURRENCY.md` §6。
 - 上下文取最近 20 条消息，未做 token 预算与长对话摘要压缩。
 - 无用户认证与多租户隔离。
 - MOCK 降级流只是明确标注的**占位流**（回显输入 / 轮次 / 打断位置），不产生语义回答、不伪装真实 AI；真实 API 链路已在**智谱 glm-4.7** 上完成 8/8 真实验收，但 DeepSeek 分支与其他模型仅做预设级离线探测，未逐一真实调用（分层见 §2，详见 `docs/TEST_REPORT.md` §5~7）。

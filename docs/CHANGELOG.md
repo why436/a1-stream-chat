@@ -5,6 +5,48 @@
 
 ---
 
+## v2.7.0 — 并发控制重构与会话串台整改（2026-12-14，答辩反馈）
+
+> 反馈原文要点：「你这并发控制的不合理」「有的用了一把锁，有的用了两把锁」「线程，
+> 有可能会出问题，所以这是比较大的扣分点」「前端有可能你的这个会画，但是显示的是
+> 另外一个会话的内容」「那个代码根本你就没看过吧」。核查后**反馈属实**，
+> 本版为架构级整改 + 专项压力测试，不是补丁式掩盖。完整说明见 `docs/CONCURRENCY.md`。
+
+### 修复的真实缺陷
+
+| # | 缺陷 | 修复 |
+|---|------|------|
+| 1 | 只有 `start_generation()` 取 `rt.lock`，`_cancel_active` / done-callback / `idle_watcher` / 删除会话都裸写 `rt.task` / `rt.state` | 收敛为**两把锁、固定锁序 `L1 rt.lock → L2 _registry_lock`**；L1 串行化切换 / 删除 / 消息 / 主动发起 / 空闲询问全部命令，L2 只守护 `runtimes` 与 `_bindings` 的短临界区。禁止 L2 内取 L1，杜绝 AB-BA 死锁 |
+| 2 | 「取消旧任务 → 启动新任务」跨多个 `await`，并发插话会出现消息落库却无回复 | `_on_message_send` 把「用户消息落库 → 取消 → 定稿广播 → 启动」放进**同一 `async with rt.lock`**；`_cancel_active_locked` 锁内 `await task`，`_generate` 从不取锁，因此不死锁 |
+| 3 | done_callback 与取消方抢 `rt.state` 所有权 | 取消方先在锁内置 `rt.task = rt.state = None` 再 `cancel()`，使回调的 identity CAS 落空；唯一免锁写是同步回调的无 await CAS，并在文档中明示 |
+| 4 | `conn_state`（每连接）与 `rt.connections`（每会话）两份状态 | 删掉 `conn_state`，`_bindings` 成为唯一真相源；`broadcast()` 取快照后**逐连接二次校验绑定**，会话帧统一补 `session_id`；全局 `session:list` 走 `broadcast_all()` 不带 `session_id`，避免被前端守卫误过滤 |
+| 5 | 前端除 `history` 外不校验 `session_id`（反馈指出的串台） | `handle(frame, ws)` 统一校验 `ws === state.ws` 与 `d.session_id === state.sessionId`；`switchSession()` 调 `resetViewState()` 清空气泡 / 生成中 / 失败 / 闩锁状态 |
+| 6 | 删除会话 `runtimes.pop()` 无墓碑，在途任务可复活 runtime | 新增 `SessionRuntime.deleted`，删除在 L1 内完成取消 + 墓碑 + 广播 + 注册表清理 |
+| 7 | `/api/models` 用默认代理客户端，流式生成用直连客户端，A00 偶发 `Connection error.` | 抽出 `AIService._new_client()` 统一代理 / 超时 / 重试策略，`list_models()` 增加有界重试 |
+| 8 | 文档与代码漂移：`active_tasks` / `session_connections` 已不存在；时序图把中断定稿归给旧 Task | `docs/ARCHITECTURE.md` §6.2 / §10、`docs/DEFENSE.md` 全部校正，帧表补 `session_id` |
+
+### 新增验收与 CI
+
+- `scripts/concurrency_test.py`：真实隔离服务（8791 / 独立 DB / 明确 MOCK / idle=120s），
+  P01 多连接并发插话、P02 双会话帧隔离、P03 快速切换、P04 删除竞态、P05 多连接广播、
+  P06 Playwright+Edge 浏览器串台；结果写 `docs/concurrency_test_results.json`。
+- 三轮真实失败→修复记录：4/6 → 5/6 → **6/6**（见 `docs/TEST_REPORT.md` §8）。
+- `.github/workflows/ci.yml` 新增并发专项步骤；CI 无浏览器时 P06 明确 `SKIPPED` 不冒充已测；
+  `actions/checkout@v5` / `actions/setup-python@v6` 消除 Node 20 弃用警告。
+
+### 分层复核（互不混称）
+
+| 层 | 结果 |
+|---|---|
+| 代码检查 | `compileall` + `node --check` 通过 |
+| MOCK 回归 | 13/13 |
+| 故障注入 | 7/7 |
+| 并发专项 | 6/6（含浏览器层） |
+| 真实智谱 API | 8/8 |
+| 真实模式浏览器 | 绿色徽章、33 块真实流式、console 0 错误 |
+
+---
+
 ## v2.6.0 — 真实智谱 API 全链路打通，8/8 验收通过（2026-12-14）
 
 ### 真实缺陷与修复（均由真实调用暴露，非预想）

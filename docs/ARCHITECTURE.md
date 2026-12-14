@@ -12,11 +12,11 @@
 | 1 | AI 主动发起对话 | 新建/切换到空会话时，服务端自动以 `trigger=greeting` 启动一次流式生成 | `websocket_handler._ensure_greeting()` |
 | 2 | 用户发消息 → AI 流式回复 | `message:send` → 落库 → `asyncio.create_task` → 逐块 `ai:chunk` 广播 | `websocket_handler.start_generation()` / `_generate()` |
 | 3 | 回复过程中随时插话 | 输入框**永不禁用**，任何时刻都能发 `message:send` | `frontend/app.js` `sendMessage()` |
-| 4 | 插话立即取消旧回复 | `task.cancel()` + `await task` 等待 `CancelledError` 收尾完成 | `websocket_handler._cancel_active()` |
+| 4 | 插话立即取消旧回复 | `task.cancel()` + `await task` 等待 `CancelledError` 收尾完成 | `websocket_handler._cancel_active_locked()` |
 | 5 | 保留旧回复已生成部分 | 取消时把该消息的 `content` 原样落库、`status=interrupted`，前端气泡保留并加「已中断」标记 | `_generate()` 的 `except asyncio.CancelledError` 分支 |
 | 6 | 依据历史 + 打断位置 + 新输入续答 | 构造上下文时，被打断消息以 `[回复在此处被用户打断]` 标注，并额外注入系统提示 | `ai_service.build_messages()` |
 | 7 | 长时间无输入 → AI 主动询问 | 后台 `idle_watcher` 每秒扫描，超时后以 `trigger=idle` 启动生成 | `websocket_handler.idle_watcher()` |
-| 8 | 创建/切换多会话 | `session:create` / `session:switch`，按 `session_id` 隔离消息与生成任务 | `database.py` + `session_connections` |
+| 8 | 创建/切换多会话 | `session:create` / `session:switch`，按 `session_id` 隔离消息与生成任务 | `database.py` + `ConnectionManager._bindings` / `SessionRuntime.connections` |
 | 9 | 完整历史与上下文持久化 | 每条消息（含流式中间态）写 SQLite，重连后从库恢复 | `database.py` / `GET history` |
 | 10 | 历史消息滚动查看 | 消息区 `overflow-y:auto` + 智能自动滚动（用户上翻时暂停） | `frontend/style.css` / `app.js` |
 | 11 | 消息时间戳 | 服务端 UTC ISO 字符串 + 前端本地化渲染 | `database.now_iso()` / `formatTime()` |
@@ -118,7 +118,7 @@ Alchemyst-AI/
 | `session:list` | `sessions[]` | 会话列表 |
 | `session:created` | `session{}` | 新会话对象，前端随后自动 switch |
 | `history` | `session_id`, `messages[]`, `awaiting_user_reply` | 全量历史（含 `interrupted` 标记的消息）+ 本轮是否已主动询问，供前端同步倒计时 |
-| `message:user` | `message{}` | 用户消息回显（服务端分配的 id 与时间戳） |
+| `message:user` | `session_id`, `message{}` | 用户消息回显（服务端分配的 id 与时间戳）；`session_id` 用于前端归属校验 |
 | `ai:status` | `session_id`, `message_id`, `status` | `thinking` / `streaming` / `done` / `interrupted` / `idle` |
 | `ai:chunk` | `session_id`, `message_id`, `delta` | **一个增量文本块**，前端追加到对应气泡 |
 | `ai:done` | `session_id`, `message_id`, `content`, `chunks`, `elapsed_ms` | 正常结束，气泡定稿；v2 额外下发块数与耗时，前端展示「流式 N 块 · X.Xs」作为可讲解的流式证据 |
@@ -221,13 +221,14 @@ sequenceDiagram
     participant T as 旧 Task
     participant D as SQLite
     U->>W: message:send "等一下，换个问题"
+    Note over W: 获取会话命令锁 rt.lock<br/>（以下整段为同一原子命令）
     W->>D: INSERT 新的 user 消息
-    W-->>U: message:user
-    W->>T: task.cancel()
-    Note over T: await 处抛出 CancelledError
-    T->>D: UPDATE 旧消息 status=interrupted, 保留已生成 content
-    T-->>W: ai:interrupted {content}
-    W->>W: await task（等待收尾完成，避免写冲突）
+    W-->>U: message:user {session_id}
+    W->>T: 置 state.cancelled → task.cancel()
+    Note over T: await 处抛出 CancelledError，只 raise 不收尾
+    W->>W: await task（锁内等待取消点，避免写冲突）
+    W->>D: UPDATE 旧消息 status=interrupted, 保留已生成 content
+    W-->>U: ai:interrupted + ai:status interrupted
     W->>D: 读取历史（含被标记 interrupted 的旧回复）
     W->>W: 构造新上下文：历史 + 打断位置 + 用户新输入
     W->>T2: create_task(_generate 新任务)
@@ -235,11 +236,16 @@ sequenceDiagram
 ```
 
 **关键点（务必能讲清楚）**
-1. `asyncio.Task` 代表一次 AI 生成；注册表 `active_tasks[session_id] = task` 保证**同一会话同时只有一个生成任务**。
+1. `asyncio.Task` 代表一次 AI 生成；`SessionRuntime.task` 持有当前任务，配合会话命令锁
+   `rt.lock` 保证**同一会话同时只有一个生成任务**（v2.7 起没有裸写的 `active_tasks` 全局表）。
 2. `task.cancel()` **不会强杀协程**，它只在下一个 `await`（取消点）注入 `CancelledError`。本项目的取消点位于 SSE 读取 / `asyncio.sleep`。
-3. 在 `except asyncio.CancelledError` 中完成「落库保留 + 广播中断」后再 `raise`，保证数据不丢、状态不脏。
-4. 必须先 `await` 旧任务收尾，再创建新任务，否则两条任务会并发写同一条消息。
+3. 「落库保留 + 广播中断」由**取消发起方**在 `_cancel_active_locked()` 完成，被取消的任务
+   只 `raise CancelledError`，不在已取消协程里 `await`（避免二次取消与写冲突）。
+4. 必须先 `await` 旧任务收尾再创建新任务，且二者与用户消息落库一起位于**同一个
+   `async with rt.lock` 临界区**，否则并发插话会出现「消息落库但没有回复」。
 5. 插话不是前端发一个特殊帧，而是**复用 `message:send`** —— 服务端看到「有活跃任务」即判定为插话。协议更简洁，也天然满足「随时插话」。
+6. 全项目只有两把锁、固定 `L1 rt.lock → L2 _registry_lock` 顺序；`_generate()` 不取锁。
+   完整锁序、竞态清单与 6 项压力测试见 `docs/CONCURRENCY.md`。
 
 ### 6.3 空闲主动询问
 
@@ -333,7 +339,7 @@ sequenceDiagram
 
 ## 10. 已知局限（答辩时主动说明，体现工程判断）
 
-1. 单进程内存任务表：多 worker / 多机部署时 `active_tasks` 不共享，需要 Redis 等外部协调（当前定位为教学/考核演示的单机系统）。
+1. 单进程内存状态：多 worker / 多机部署时 `SessionRuntime`、两层锁与 `_bindings` 不共享，需要 Redis 等外部协调（当前定位为教学/考核演示的单机系统）。
 2. 空闲判定基于「最后一条用户消息时间」，不做打字状态感知。
 3. 上下文取最近 20 条消息，未做 token 预算与长对话摘要压缩。
 4. 无用户认证与多租户隔离，会话对本机所有连接可见。

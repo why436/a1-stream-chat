@@ -188,3 +188,13 @@ README 把「无密钥 MOCK 模式」写在最前面，避免考核现场因为�
 - ③ 关键代码：`backend/ai_service.py` 的 `build_messages()` / `_api_stream()` / `_classify()`，`scripts/api_test.py`。
 - ④ 验证：`api_test.py` 8/8（真实）、`smoke_test.py` 13/13（MOCK）、`error_injection_test.py` 7/7（注入），三层分列。
 - ⑤ 错误与解决：401 失效 Key → 换 Key；400/1214 → 补 user 触发消息；插话后 `Connection error.` → 直连 + 未产出前重试；测试脚本 `sys.path` 与竞态断言修正。四轮 ERROR→4/8→7/8→8/8 详见 `docs/TEST_REPORT.md` §7 与 `docs/CHANGELOG.md` v2.6.0。
+
+---
+
+## 答辩反馈整改 · 并发控制与会话归属（2026-12-14，v2.7.0）
+
+- ① 完成：核查反馈属实后重构两层锁并发模型、统一客户端策略、修复前端会话串台、新增 6 项并发压力测试并接入 CI。
+- ② 技术：`L1 rt.lock → L2 _registry_lock` 固定锁序；插话「落库→取消→启动」原子命令区；`_bindings` 唯一绑定真相源；帧 `session_id` 双端校验；`AIService._new_client()` 统一出站策略。
+- ③ 关键代码：`backend/websocket_handler.py`（全量重构）、`backend/ai_service.py`、`frontend/app.js`、`scripts/concurrency_test.py`、`.github/workflows/ci.yml`。
+- ④ 验证：并发专项 6/6（含 Playwright 浏览器层）、MOCK 回归 13/13、故障注入 7/7、真实智谱 API 8/8、真实模式浏览器 33 块流式 console 0 错误。
+- ⑤ 错误与解决：首轮 4/6（广播快照后仍发旧帧 → 逐连接二次校验 + 断言以服务端确认帧为界）、次轮 5/6（`Client.wait` 漏传 `min_seq` 命中旧 history）、三轮 6/6；另修 `/api/models` 与流式客户端代理策略不一致导致 A00 偶发连接失败。详见 `docs/TEST_REPORT.md` §8、`docs/CONCURRENCY.md`。

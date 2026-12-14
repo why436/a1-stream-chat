@@ -131,3 +131,39 @@ python scripts/smoke_test.py
 
 > 分层复核：`smoke_test.py` 13/13（MOCK 回归）、`error_injection_test.py` 7/7（本地假上游），
 > 与本节 8/8（真实智谱 API）互不混称。
+
+---
+
+## 8. 并发与会话归属专项验收（2026-12-14，答辩反馈整改）
+
+答辩反馈指出「并发控制不合理、有的地方用一把锁有的用两把锁、线程可能出问题、
+前端有可能画的是一个会话但显示另一个会话的内容」。核查**属实**，整改与验证见
+`docs/CONCURRENCY.md`，本节只记录真实执行结果（机器可读：`docs/concurrency_test_results.json`）。
+
+| 编号 | 场景 | 真实结果 |
+|------|------|----------|
+| P01 | 3 连接 / 6 条并发插话 | PASS — 用户消息 6/6 落库；AI 消息 7 条中仅 1 条 `complete`、0 条 `streaming`、0 个中断后过期块、0 个 `INTERNAL_ERROR` |
+| P02 | A/B 双会话并行流式 | PASS — B 收到 49 个会话帧，0 个来自 A；全部帧 `session_id` 正确；DB 内容互不混串 |
+| P03 | 生成中 A→B 快速切换 | PASS — 服务端确认切换后 25 个会话帧全属于 B、0 个 A 泄漏；切回 A 恢复 3 条正确消息 |
+| P04 | 生成中删除会话 | PASS — 级联删除干净、0 个残留帧、无 streaming 僵尸行，之后新会话仍可正常生成 |
+| P05 | 同会话 2 连接广播 | PASS — 收到完全相同的 39 个增量块，顺序与 `message_id` 一致 |
+| P06 | Playwright + Edge 浏览器串台 | PASS — A 生成中切到 B，B 的 DOM 无 A 文本 / 无重复气泡 id、console error=0 |
+
+**汇总 6/6 通过（0 跳过、0 失败）**。CI 无 Playwright/Edge，P06 明确记为 `SKIPPED`
+并写入结果文件的 `browser_layer` 字段，不冒充已测；其余 5 项每次 push 都跑。
+
+### 整改过程中真实发生并修复的失败轮次（未删改）
+
+| 轮次 | 结果 | 根因与修复 |
+|------|------|------------|
+| 第 1 次 | 4/6（P03、P04 FAIL） | `broadcast()` 只在取目标快照时校验一次绑定，切换/删除后已入队的旧帧继续发出 → 增加**逐连接二次绑定校验**；同时修正测试断言：以服务端确认帧（`history` / 删除后 `session:list`）为分界，而不是客户端发出命令的时刻，避免把正常在途帧误判为缺陷 |
+| 第 2 次 | 5/6（P03 FAIL） | 测试脚本 `Client.wait()` 未传 `min_seq`，命中了此前创建 B 时的旧 `history`，导致分界线取错 → 限定 `min_seq` |
+| **第 3 次** | **6/6** | 上述修复后完整通过 |
+
+另修一处同类一致性缺陷：`/api/models` 原先使用默认代理客户端，而流式生成使用直连客户端，
+导致 A00 偶发 `AI_CONNECTION_FAILED`。统一为 `AIService._new_client()` 并对瞬时故障做有界重试后，
+`/api/models` 真实返回 13 个模型、`available=true`，`api_test.py` 复跑 **8/8**。
+
+> 分层复核：代码检查通过、`smoke_test.py` 13/13、`error_injection_test.py` 7/7、
+> `concurrency_test.py` 6/6、`api_test.py` 8/8（真实智谱）、真实模式浏览器复核
+> （33 块真实流式、状态「回复完成」、console 0 错误），五层互不混称。
