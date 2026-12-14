@@ -242,11 +242,33 @@ class AIService:
 
     # ---------------- 模型可用性自检（密钥仍只在后端） ----------------
 
+    def _new_client(self):
+        """统一的出站客户端工厂：流式生成与 /models 查询共用同一套代理 / 超时 / 重试策略。
+
+        避免「一处直连、一处跟随系统代理」导致同一凭据下表现不一致；
+        AI_TRUST_ENV_PROXY 是唯一的开关（见 .env.example）。
+        """
+        from openai import AsyncOpenAI
+        import httpx
+
+        http_client = httpx.AsyncClient(
+            trust_env=self.trust_env_proxy, timeout=self.request_timeout
+        )
+        client = AsyncOpenAI(
+            api_key=self.api_key,
+            base_url=self.api_base,
+            timeout=self.request_timeout,
+            max_retries=2,  # SDK 层兜一次连接建立阶段的瞬时故障
+            http_client=http_client,
+        )
+        return client, http_client
+
     async def list_models(self) -> dict[str, Any]:
         """调用上游 /models 列出真实可用模型，判断配置的模型是否可用。
 
         供 GET /api/models 与真实验收 A00 使用。返回内容不含密钥。
         MOCK 模式下明确返回 checked=false，绝不假装有模型列表。
+        查询客户端与流式生成共用 _new_client()，并对瞬时连接故障做有界重试。
         """
         if self.mock:
             return {
@@ -256,46 +278,52 @@ class AIService:
                 "configured_model": self.model,
                 "available": None,
             }
-        from openai import AsyncOpenAI
-
-        client = AsyncOpenAI(
-            api_key=self.api_key, base_url=self.api_base, timeout=self.request_timeout
-        )
-        try:
-            page = await client.models.list()
-            names = sorted(item.id for item in page.data)
-            available = self.model in names
-            return {
-                "checked": True,
-                "provider": self.provider,
-                "api_base": self.api_base,
-                "models": names,
-                "configured_model": self.model,
-                "available": available,
-                "hint": (
-                    "" if available else
-                    f"配置的模型 {self.model} 不在上游可用列表中；"
-                    f"可尝试 {self.model_hint}，"
-                    f"请修改 .env 的 {self.model_env_name} 后重启服务。"
-                ),
-            }
-        except Exception as exc:  # noqa: BLE001
-            err = self._classify(exc)
-            return {
-                "checked": False,
-                "provider": self.provider,
-                "models": [],
-                "configured_model": self.model,
-                "available": None,
-                "code": err.code,
-                "error": safe_text(str(err)),
-                "hint": err.hint,
-            }
-        finally:
+        retryable = {"AI_CONNECTION_FAILED", "AI_TIMEOUT", "AI_UPSTREAM_5XX", "AI_RATE_LIMIT"}
+        err: AIServiceError | None = None
+        for attempt in range(1, 3):
+            client, http_client = self._new_client()
             try:
-                await client.close()
-            except BaseException:
-                pass
+                page = await client.models.list()
+                names = sorted(item.id for item in page.data)
+                available = self.model in names
+                return {
+                    "checked": True,
+                    "provider": self.provider,
+                    "api_base": self.api_base,
+                    "models": names,
+                    "configured_model": self.model,
+                    "available": available,
+                    "hint": (
+                        "" if available else
+                        f"配置的模型 {self.model} 不在上游可用列表中；"
+                        f"可尝试 {self.model_hint}，"
+                        f"请修改 .env 的 {self.model_env_name} 后重启服务。"
+                    ),
+                }
+            except Exception as exc:  # noqa: BLE001
+                err = self._classify(exc)
+                if err.code not in retryable or attempt >= 2:
+                    break
+                await asyncio.sleep(0.4 * attempt)
+            finally:
+                try:
+                    await client.close()
+                except BaseException:
+                    pass
+                try:
+                    await http_client.aclose()
+                except BaseException:
+                    pass
+        return {
+            "checked": False,
+            "provider": self.provider,
+            "models": [],
+            "configured_model": self.model,
+            "available": None,
+            "code": err.code if err else "AI_UPSTREAM_ERROR",
+            "error": safe_text(str(err)) if err else "无法查询上游模型列表",
+            "hint": err.hint if err else "请检查网络与服务商状态后重试。",
+        }
 
     # ---------------- 上下文构造 ----------------
 
@@ -383,24 +411,12 @@ class AIService:
         CancelledError 在 await 点抛出，finally 关闭底层 SSE 连接，
         保证旧任务不再从网络读到内容（避免插话后消息混乱）。
         """
-        from openai import AsyncOpenAI
-        import httpx
-
         messages = self.build_messages(ctx)
         retryable = {"AI_CONNECTION_FAILED", "AI_TIMEOUT", "AI_UPSTREAM_5XX", "AI_RATE_LIMIT"}
         last_error: AIServiceError | None = None
 
         for attempt in range(1, max(1, self.stream_retries) + 1):
-            http_client = httpx.AsyncClient(
-                trust_env=self.trust_env_proxy, timeout=self.request_timeout
-            )
-            client = AsyncOpenAI(
-                api_key=self.api_key,
-                base_url=self.api_base,
-                timeout=self.request_timeout,
-                max_retries=2,  # SDK 层再兜一次连接建立阶段的瞬时故障
-                http_client=http_client,
-            )
+            client, http_client = self._new_client()
             stream = None
             produced = False
             try:

@@ -271,6 +271,16 @@
     els.messages.scrollTop = 0;
   }
 
+  // 会话是渲染状态的边界：旧会话的「生成中 / 失败 / 已问过」绝不能带进新会话，
+  // 否则 A 会话残留的状态栏与发送按钮会显示在 B 会话界面上。
+  function resetViewState() {
+    clearMessages();
+    state.aiGenerating = false;
+    state.errorActive = false;
+    state.idleAsked = false;
+    updateSendButton();
+  }
+
   // ---------------- 会话列表 ----------------
   function renderSessions() {
     els.sessionList.innerHTML = '';
@@ -333,7 +343,7 @@
     els.currentTitle.textContent = s ? s.title : '会话';
     els.sessionIdLabel.textContent = `session_id: ${id.slice(0, 12)}…`;
     renderSessions();
-    clearMessages();
+    resetViewState();
     setAIStatus('idle', '正在加载历史…');
     send({ type: 'session:switch', session_id: id });
   }
@@ -369,9 +379,19 @@
   }
 
   // ---------------- WebSocket 帧分发 ----------------
-  function handle(frame) {
+  // 帧归属双保险：服务端 broadcast 只发给「当前仍绑定该会话」的连接并统一补
+  // session_id；前端再校验一次，切会话 / 重连瞬间的在途旧帧一律丢弃。
+  // 没有 session_id 的帧只有两类：全局帧（hello / pong / session:list /
+  // session:created）与针对本连接的命令错误（_error），它们不携带会话内容。
+  function handle(frame, ws) {
     const type = frame.type;
     const d = frame.data || {};
+
+    // 旧 WebSocket 实例的残留帧（重连后旧 onmessage 仍可能触发）
+    if (ws && state.ws !== ws) return;
+    // 会话帧必须属于当前正在展示的会话，否则「画的是 A、显示的是 B」
+    const frameSid = d.session_id ? String(d.session_id) : null;
+    if (frameSid && frameSid !== state.sessionId) return;
 
     switch (type) {
       case 'hello': {
@@ -397,7 +417,7 @@
         state.sessions = d.sessions || [];
         if (state.sessionId && !state.sessions.some((s) => s.id === state.sessionId)) {
           state.sessionId = null;
-          clearMessages();
+          resetViewState();
         }
         renderSessions();
         if (!state.sessionId && state.sessions.length) {
@@ -534,7 +554,7 @@
         console.error('无法解析服务端帧', event.data);
         return;
       }
-      try { handle(frame); } catch (err) { console.error('处理帧失败', frame, err); }
+      try { handle(frame, ws); } catch (err) { console.error('处理帧失败', frame, err); }
     };
 
     ws.onclose = () => {
