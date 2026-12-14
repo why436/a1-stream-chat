@@ -5,3 +5,4 @@ websockets>=11.0,<16.0
 aiosqlite>=0.19,<1.0
 httpx>=0.25,<1.0
 python-dotenv>=1.0,<2.0
+openai>=1.40,<3.0         # OpenAI 兼容 SDK，用于调用 DeepSeek stream=True

@@ -24,7 +24,7 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from .ai_service import AIService, AIServiceError, ReplyContext
+from .ai_service import AIService, AIServiceError, ReplyContext, safe_text
 from .database import Database, now_iso
 
 log = logging.getLogger("alchemyst.ws")
@@ -37,6 +37,9 @@ class GenerationState:
     message_id: int
     trigger: str  # user | greeting | idle
     chunks: list[str] = field(default_factory=list)
+    # 插话时由取消方立刻置位。即使 SDK 流内部还有缓冲块，旧任务也会在
+    # 下一次迭代开头自行退出，绝不继续落库 / 广播（避免消息混乱）。
+    cancelled: bool = False
 
 
 @dataclass
@@ -383,7 +386,13 @@ class ConnectionManager:
                 )
 
             streaming_announced = False
+            current = asyncio.current_task()
             async for delta in self.ai.stream_reply(ctx):
+                # 插话守卫：旧任务被取消后，SDK 流内部可能还有缓冲块。
+                # 一旦检测到取消标志（或已被新任务替换）立即按取消退出，
+                # 保证过期内容绝不落库、绝不广播。
+                if state.cancelled or self.runtime(session_id).task is not current:
+                    raise asyncio.CancelledError()
                 if not streaming_announced:
                     await self.broadcast(session_id, self._status(session_id, mid, "streaming"))
                     streaming_announced = True
@@ -423,25 +432,42 @@ class ConnectionManager:
             # 不在已取消的任务里做 await；定稿与广播由 _cancel_active 完成
             raise
         except AIServiceError as exc:
-            await self._fail_generation(session_id, state, f"大模型服务不可用：{exc}")
+            # 上游错误已由 ai_service 分类并脱敏，原样传给前端
+            await self._fail_generation(session_id, state, exc)
         except Exception as exc:
-            log.exception("生成任务异常")
-            await self._fail_generation(session_id, state, f"生成异常：{exc}")
+            # 不用 log.exception：traceback 可能夹带上游请求信息；
+            # 只记录类型与脱敏后的消息。
+            log.error("生成任务异常 %s: %s", type(exc).__name__, safe_text(str(exc)))
+            await self._fail_generation(
+                session_id,
+                state,
+                AIServiceError(
+                    f"生成异常：{safe_text(str(exc))}",
+                    "AI_INTERNAL_ERROR",
+                    "请查看服务端日志后重试。",
+                ),
+            )
         finally:
             # AI 说完（或被中断）后重新计时，空闲判定从这一刻开始
             self.runtime(session_id).last_activity = time.monotonic()
 
     async def _fail_generation(
-        self, session_id: str, state: GenerationState, reason: str
+        self, session_id: str, state: GenerationState, error: AIServiceError
     ) -> None:
-        """上游失败时明确保留已生成部分并报错，绝不伪造一次成功的回复。"""
+        """上游失败时明确保留已生成部分并报结构化错误，绝不伪造成功回复。
+
+        error.code 区分 401 / 余额不足 / 限流 / 超时 / 5xx 等，前端据此显示
+        明确中文提示与可执行的修复建议；消息已脱敏，不含密钥。
+        """
         partial = "".join(state.chunks)
+        reason = safe_text(str(error))
         await self.db.finalize_message(
             state.message_id,
             "interrupted",
             {
                 "trigger": state.trigger,
                 "interrupted_at": len(partial),
+                "error_code": error.code,
                 "error": reason[:200],
             },
         )
@@ -464,11 +490,17 @@ class ConnectionManager:
             {
                 "type": "error",
                 "data": {
-                    "code": "AI_UPSTREAM_ERROR",
+                    "code": error.code,
                     "message": reason,
-                    "partial_saved": True,
+                    "hint": error.hint,
+                    "partial_saved": bool(partial),
+                    "provider": self.ai.provider,
+                    "message_id": state.message_id,
                 },
             },
+        )
+        log.warning(
+            "会话 %s 生成失败 [%s]：%s", session_id[:8], error.code, reason
         )
 
     async def _cancel_active(self, session_id: str) -> str:
@@ -487,6 +519,10 @@ class ConnectionManager:
             rt.state = None
             return ""
 
+        # 先打标志再 cancel：旧任务在 SDK 流缓冲中醒来时，会先命中守卫退出，
+        # 不会把已过期的内容继续写进消息或推给前端。
+        if state is not None:
+            state.cancelled = True
         task.cancel()
         try:
             await task  # 等待取消点抛出 CancelledError、任务彻底结束

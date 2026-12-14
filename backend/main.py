@@ -66,8 +66,9 @@ async def lifespan(app: FastAPI):
     await db.connect()
     await manager.start()
     log.info(
-        "Alchemyst AI 已就绪 | 模式=%s | 模型=%s | 空闲阈值=%ss | DB=%s",
+        "Alchemyst AI 已就绪 | 模式=%s | 服务商=%s | 模型=%s | 空闲阈值=%ss | DB=%s",
         ai.mode,
+        ai.provider,
         ai.model,
         manager.idle_timeout,
         db.path,
@@ -92,11 +93,25 @@ async def health() -> dict:
     return {
         "status": "ok",
         "mode": ai.mode,
+        "provider": ai.provider,
+        "provider_label": ai.provider_label,
         "model": ai.describe()["model"],
+        "configured_model": ai.model,
+        "api_base": "" if ai.mock else ai.api_base,
         "mock_reason": ai.mock_reason,
         "idle_timeout": manager.idle_timeout,
         "session_count": len(await db.list_sessions()),
     }
+
+
+@app.get("/api/models")
+async def models() -> dict:
+    """模型可用性自检：由后端用 SDK 查询上游 /models，密钥不下发、不打印。
+
+    用于回答「配置的模型当前是否真的可调用」；MOCK 模式下
+    明确返回 checked=false，绝不伪造模型列表。
+    """
+    return await ai.list_models()
 
 
 @app.get("/api/sessions")

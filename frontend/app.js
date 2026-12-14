@@ -2,7 +2,7 @@
  *
  * 设计原则：浏览器只做「渲染 + 事件转发」，不产生任何权威数据。
  * 用户消息也要等服务端 message:user 回显后才上屏，保证顺序与 id 唯一正确。
- * 所有用户内容一律用 textContent 写入（防 XSS）。
+ * 所有用户内容一律用 textContent 写入（防 XSS），前端不含任何 API Key。
  */
 (() => {
   'use strict';
@@ -47,9 +47,32 @@
     lastActivity: Date.now(),
     // 与服务端 awaiting_user_reply 闩锁同步：本轮已主动询问后不再显示倒计时
     idleAsked: false,
+    // 运行模式来自 hello 帧；模拟模式下所有 AI 气泡都会打「非真实 AI」标签
+    isMock: true,
+    mockReason: '',
+    // 上游错误后保持明确的失败状态，直到下一次用户发言 / 新一轮生成
+    errorActive: false,
   };
 
   const MAX_LEN = 2000;
+
+  const ERROR_TITLES = {
+    AI_AUTH_FAILED: 'API Key 无效或未授权',
+    AI_INSUFFICIENT_BALANCE: '模型账户余额不足',
+    AI_RATE_LIMIT: '请求过于频繁 / 达到并发上限',
+    AI_TIMEOUT: '模型请求超时',
+    AI_CONNECTION_FAILED: '无法连接模型服务',
+    AI_BAD_REQUEST: '模型名或请求参数有误',
+    AI_EMPTY_REPLY: '模型未返回可见文本',
+    AI_STREAM_UNSUPPORTED: '上游未返回 SSE 流式响应',
+    AI_UPSTREAM_5XX: '模型服务暂时不可用',
+    AI_UPSTREAM_ERROR: '大模型服务不可用',
+    AI_INTERNAL_ERROR: '服务端生成异常',
+    EMPTY_MESSAGE: '消息不能为空',
+    MESSAGE_TOO_LONG: '消息过长',
+    SESSION_NOT_FOUND: '会话不存在',
+    BAD_FRAME: '无效数据帧',
+  };
 
   // ---------------- 工具 ----------------
   function wsUrl() {
@@ -73,11 +96,11 @@
     return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 
-  function showToast(text) {
+  function showToast(text, duration = 4200) {
     els.errorToast.textContent = text;
     els.errorToast.hidden = false;
     clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => { els.errorToast.hidden = true; }, 4200);
+    state.toastTimer = setTimeout(() => { els.errorToast.hidden = true; }, duration);
   }
 
   function setConn(kind, text) {
@@ -94,7 +117,7 @@
   function scheduleIdle() {
     clearTimeout(state.idleTimer);
     state.idleTimer = setTimeout(() => {
-      if (!state.aiGenerating) setAIStatus('idle', '等待输入');
+      if (!state.aiGenerating && !state.errorActive) setAIStatus('idle', '等待输入');
     }, 2200);
   }
 
@@ -106,7 +129,11 @@
 
   function updateIdleDetail() {
     if (!state.connected) { els.aiStatusDetail.textContent = '连接断开'; return; }
-    const modeLabel = els.modeBadge.classList.contains('mock') ? '模拟模式' : 'API 模式';
+    const modeLabel = state.isMock ? '模拟模式（非真实 AI）' : 'API 模式';
+    if (state.errorActive) {
+      els.aiStatusDetail.textContent = `${modeLabel} · 上次生成失败，见上方提示`;
+      return;
+    }
     if (state.aiGenerating) {
       els.aiStatusDetail.textContent = `${modeLabel} · AI 正在生成`;
       return;
@@ -173,6 +200,11 @@
     rec.meta.appendChild(tag);
   }
 
+  // 模拟模式的每条 AI 消息都显式标注，绝不把占位文本伪装成真实模型回复
+  function markMock(rec) {
+    if (state.isMock) addTag(rec, '模拟 · 非真实 AI', 'mock');
+  }
+
   function showThinking(rec) {
     if (rec.finalized || rec.placeholder) return;
     rec.placeholder = true;
@@ -211,10 +243,12 @@
     const rec = createBubble(msg.id, role, { iso: msg.created_at });
     rec.bubble.textContent = msg.content || '（本条未生成文本）';
 
+    if (role === 'ai') markMock(rec);
     const trigger = (msg.meta && msg.meta.trigger) || '';
     if (trigger === 'greeting') addTag(rec, 'AI 主动发起', 'proactive');
     if (trigger === 'idle') addTag(rec, 'AI 主动询问', 'proactive');
     if (msg.meta && typeof msg.meta.chunks === 'number') addTag(rec, `流式 ${msg.meta.chunks} 块`, '');
+    if (msg.meta && msg.meta.error_code) addTag(rec, '生成失败', 'error');
     if (msg.status === 'interrupted') addTag(rec, '已中断 · 已保留', 'interrupted');
     if (msg.status === 'streaming') {
       // 重连时服务端仍在生成：显示动态输入状态，后续 chunk 会继续追加
@@ -342,11 +376,18 @@
     switch (type) {
       case 'hello': {
         const mock = d.mode === 'mock';
-        els.modeBadge.textContent = mock ? '本地模拟流式' : `API · ${d.model}`;
+        state.isMock = mock;
+        state.mockReason = d.mock_reason || '';
+        state.errorActive = false;
+        els.modeBadge.textContent = mock
+          ? (state.mockReason.includes('未配置') ? '本地模拟 · 未配置 API Key' : '本地模拟 · 已强制')
+          : `API · ${d.model}`;
         els.modeBadge.className = `badge badge-mode ${mock ? 'mock' : 'api'}`;
-        els.modeBadge.title = d.note || '';
+        els.modeBadge.title = `${d.note || ''}${state.mockReason ? `（原因：${state.mockReason}）` : ''}`;
         state.idleTimeout = Number(d.idle_timeout) || 30;
-        setAIStatus('idle', '等待输入', mock ? '无密钥 · 未调用大模型 API' : '真实流式 API');
+        setAIStatus('idle', '等待输入', mock
+          ? '未配置 API Key · 占位降级流 · 未调用大模型'
+          : `${d.provider_label || d.provider || '模型服务'} · 真实流式 API`);
         resetIdleCountdown();
         break;
       }
@@ -383,6 +424,7 @@
       case 'message:user':
         if (state.bubbles.has(String(d.message.id))) return;
         state.idleAsked = false; // 用户开口 → 解除本轮闩锁
+        state.errorActive = false;
         {
           const rec = createBubble(d.message.id, 'user', { iso: d.message.created_at });
           rec.bubble.textContent = d.message.content;
@@ -395,6 +437,7 @@
         const isIdle = d.trigger === 'idle';
         const label = isIdle ? 'AI 主动询问' : 'AI 主动发起';
         addTag(rec, label, 'proactive');
+        markMock(rec);
         if (isIdle) state.idleAsked = true; // 本轮只问一次，界面同步收起倒计时
         setAIStatus('thinking', isIdle ? 'AI 主动询问中…' : 'AI 主动发起对话…');
         break;
@@ -403,6 +446,7 @@
         const s = d.status;
         if (s === 'thinking') {
           state.aiGenerating = true;
+          state.errorActive = false;
           setAIStatus('thinking', 'AI 正在思考…');
           showThinking(ensureBubble(d.message_id));
         } else if (s === 'streaming') {
@@ -426,11 +470,13 @@
       case 'ai:done': {
         const doneRec = ensureBubble(d.message_id);
         finalizeBubble(doneRec, d.content);
+        markMock(doneRec);
         if (typeof d.chunks === 'number') {
           const seconds = (Number(d.elapsed_ms || 0) / 1000).toFixed(1);
           addTag(doneRec, `流式 ${d.chunks} 块 · ${seconds}s`, '');
         }
         state.aiGenerating = false;
+        state.errorActive = false;
         setAIStatus('done', '回复完成');
         updateSendButton();
         scheduleIdle();
@@ -439,15 +485,26 @@
       case 'ai:interrupted': {
         const rec = ensureBubble(d.message_id);
         finalizeBubble(rec, d.content);
+        markMock(rec);
         addTag(rec, '已中断 · 已保留', 'interrupted');
         state.aiGenerating = false;
         setAIStatus('interrupted', '回复被打断 · 已生成部分已保留');
         updateSendButton();
         break;
       }
-      case 'error':
-        showToast(`${d.code || 'ERROR'} · ${d.message || '发生错误'}`);
+      case 'error': {
+        const title = ERROR_TITLES[d.code] || d.code || '发生错误';
+        const parts = [title];
+        if (d.message) parts.push(d.message);
+        if (d.hint) parts.push(`处理建议：${d.hint}`);
+        showToast(parts.join('\n'), 10000);
+        setAIStatus('error', `生成失败 · ${title}`);
+        state.aiGenerating = false;
+        state.errorActive = true;
+        updateSendButton();
+        if (d.message_id) addTag(ensureBubble(d.message_id), '生成失败', 'error');
         break;
+      }
       default:
         console.warn('未知帧类型', type);
     }
