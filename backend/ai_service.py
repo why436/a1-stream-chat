@@ -356,7 +356,8 @@ class AIService:
         elif ctx.trigger == "idle":
             instructions.append(
                 "用户已经沉默较长时间，也没有正在进行的回复。请主动、简短地询问一句，"
-                "例如关心对方是否还在、是否需要换个讲法，不要长篇大论。"
+                "例如关心对方是否还在、是否需要换个讲法，不要长篇大论；"
+                "严禁重复、复述或续写你上一条回复的内容，也不要继续回答上一个问题。"
             )
 
         messages: list[dict[str, str]] = [
@@ -378,19 +379,26 @@ class AIService:
                     text += " [回复在此处被用户打断，未完成]"
                 messages.append({"role": "assistant", "content": text})
 
-        # 智谱等 OpenAI 兼容端点要求 messages 至少含一条 user 消息，
-        # 仅 system 会返回 400 / 1214「messages 参数非法」。
-        # greeting / idle 由服务端主动触发，DB 里没有对应用户消息，
-        # 因此这里补一条**协议级触发消息**：不写入数据库、不显示在界面，
+        # 智谱等 OpenAI 兼容端点要求 messages 至少含一条 user 消息。
+        # 服务端主动触发（greeting / idle）**必须无条件在末尾追加**一条协议级
+        # user 消息：历史里往往已有用户消息，但最后一条是 assistant 的完整回复，
+        # 若不在末尾给出新的 user 请求，模型会续写/复述上一条回复，
+        # 界面上就表现为「同一段话重复两遍」。该消息不写入数据库、不显示在界面，
         # 界面上仍表现为 AI 主动发起对话。
-        if not any(m["role"] == "user" for m in messages):
-            if ctx.trigger == "greeting":
-                trigger_text = "[会话刚建立，还没有用户发言。请你主动开口问候并提出一个开放话题]"
-            elif ctx.trigger == "idle":
-                trigger_text = "[用户暂时没有发言。请你主动、简短地询问一句]"
-            else:
-                trigger_text = ctx.user_text.strip() or "请继续"
-            messages.append({"role": "user", "content": trigger_text})
+        if ctx.trigger == "greeting":
+            messages.append(
+                {"role": "user", "content":
+                 "[会话刚建立，还没有用户发言。请你主动开口问候并提出一个开放话题]"}
+            )
+        elif ctx.trigger == "idle":
+            messages.append(
+                {"role": "user", "content":
+                 "[用户此刻没有新发言，请你主动开口，用一句简短口语化的话关心对方或换个角度提问。"
+                 "严禁重复、复述或续写你上一条回复的内容，不要回答上一个问题，也不要长篇大论]"}
+            )
+        elif not any(m["role"] == "user" for m in messages):
+            # 用户触发但历史异常缺失 user 行时的兜底，正常路径不会走到。
+            messages.append({"role": "user", "content": ctx.user_text.strip() or "请继续"})
         return messages
 
     # ---------------- 流式生成 ----------------

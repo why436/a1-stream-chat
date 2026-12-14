@@ -31,3 +31,8 @@ jobs:
       # 浏览器层（P06）需 Playwright + Edge，CI 明确记为 SKIPPED，不冒充已测
       - name: Concurrency and session isolation test
         run: python scripts/concurrency_test.py
+
+      # 空闲主动询问「复述上一条回复」回归：CI 只跑离线结构断言，
+      # 端到端 --live 需真实服务与较长空闲周期，在本机验收并记录证据
+      - name: Idle dedup structure regression
+        run: python scripts/idle_dedup_test.py
