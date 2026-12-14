@@ -72,11 +72,8 @@ python scripts/smoke_test.py
 
 ## 5. 明确未验证 / 局限（重要，不做任何虚构）
 
-- **真实大模型 API 成功链路仍未实测**：2026-12-14 已把智谱 Key 写入 `.env` 并切到 `mode=api`，确实向
-  `https://open.bigmodel.cn/api/paas/v4` 发起过请求，但 `/models` 与 `/chat/completions` 均返回
-  **HTTP 401「令牌已过期或验证不正确」**。因此 SSE 逐块生成、动态回复、多轮上下文、插话中断、
-  中断续答、刷新历史这 6 项**没有真实成功结论**。系统未静默降级、未伪造任何 API 返回值或测试结果；
-  真实失败链路的验证见 §6 与 `docs/real_api_probe_results.json`。
+- **真实大模型 API 已在智谱 `glm-4.7` 上完成 8/8 验收**（见 §7 与 `docs/api_test_results.json`）。
+  边界：DeepSeek 预设、其他模型、超高并发、极端长上下文未逐一真实调用；C12 是静态源码检查。
 - **C12 是静态源码检查**，不是浏览器渲染截图验证。深色模式 / 布局 / 动效建议在浏览器中手工确认
   （README 提供手工验收清单）。
 - **多标签页广播、超长会话、并发压力**未做专项压测；架构上按 `session_id` 互斥，定位为单机教学演示系统。
@@ -101,3 +98,36 @@ python scripts/smoke_test.py
 **结论**：本次实测证明的是**配置链路、密钥隔离、真实上游失败时的结构化错误处理与前端提示**；
 上游凭据失效导致真实模型生成链路仍无成功结论。这是当前唯一未关闭的验收缺口，
 不通过伪造结果或静默降级来掩盖。取得有效 Key 后按 §2 说明改两处配置并重启，再跑 `api_test.py`。
+
+## 7. 真实 API 8 项验收最终结果（2026-12-14，8/8 通过）
+
+有效智谱 Key（`id.secret` 格式）填入 `.env`、`ZHIPU_MOCK=false`，`mode=api, model=glm-4.7`，
+`/api/models` 真实返回 13 个模型且 `available=true`。以下为 `python scripts/api_test.py`
+一次完整执行的真实输出摘要，原始记录见 `docs/api_test_results.json`（`status=EXECUTED`）。
+
+| 编号 | 验收项 | 真实结果 |
+|------|--------|----------|
+| A00 | 配置 + 模型真实可用 | PASS — `base=https://open.bigmodel.cn/api/paas/v4`，上游 13 个模型 |
+| A01 | 真实连接与密钥不下发 | PASS — `hello.mode=api`，帧内无密钥字段 |
+| A02 | 真实流式（逐块，非一次性） | PASS — **61 块 / 113 字 / 首末块间隔 0.37s**，拼接与定稿一致 |
+| A03 | 不同输入 → 动态回复 | PASS — 3 条不同主题得到 3 条互不相同回复（44/64/32 字），均非模拟占位文本 |
+| A04 | 连续多轮上下文 / 语义记忆 | PASS — 注入 14 条 messages（6 条用户输入），模型正确回忆「蓝鲸」 |
+| A05 | 插话中断 / 保留 / 无过期块 | PASS — 第 4 个真实块后插话，保留 15 字、DB `interrupted`、取消确认后 2s 内 0 个过期块 |
+| A06 | 打断位置 + 新输入续答 | PASS — 新回复 3 字 / 2 块，上下文含打断标记，DB 最新状态 `complete` |
+| A07 | 刷新 / 重连历史保留 | PASS — 恢复 17 条消息，id 顺序一致，含 `interrupted` 标记 |
+
+**同期真实浏览器复核**：Playwright + Edge headless 打开真实服务，绿色「API · glm-4.7」徽章，
+发送「用一句话说明什么是实时流式 AI」后收到真实逐块回复（42 块 · 5.0s），
+状态栏「回复完成」、错误 toast 未出现、console error=0。
+
+### 达成 8/8 之前真实发生并修复的 4 个问题（未隐瞒）
+
+| 轮次 | 真实结果 | 根因与修复 |
+|------|----------|------------|
+| 第 1 次 | ERROR 中断（A00 FAIL / A02 被 `AI_AUTH_FAILED`） | 首个 Key 上游 401 失效；用户换发有效 Key |
+| 第 2 次 | 4/8 | 400/1214「messages 参数非法」：`greeting`/`idle` 只有 system 消息 → `build_messages()` 补协议级 user 触发消息；`build_context_check` 缺项目根 `sys.path`；A05 断言把「插话发出→服务端确认取消」之间的在途正常块误判为过期块 → 改为以 `ai:interrupted` 帧为分界线 |
+| 第 3 次 | 7/8 | 插话取消后连续 9 次 `Connection error.`：Windows 系统代理在强关 SSE 后短暂拒连 → 上游客户端默认直连（`AI_TRUST_ENV_PROXY=false`），并加 `AI_STREAM_RETRIES=3` 仅在未产出内容前重试 |
+| **第 4 次（最终）** | **8/8** | 上述修复后一次完整通过 |
+
+> 分层复核：`smoke_test.py` 13/13（MOCK 回归）、`error_injection_test.py` 7/7（本地假上游），
+> 与本节 8/8（真实智谱 API）互不混称。

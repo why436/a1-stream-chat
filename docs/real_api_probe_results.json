@@ -1,7 +1,7 @@
 {
   "layer": "real_api_attempt",
   "date": "2026-12-14",
-  "conclusion": "密钥已正确写入 .env 并成功切换到 mode=api，但智谱上游判定该 Key 无效（HTTP 401）；真实模型成功路径仍未实测。系统未静默降级、未伪造成功。",
+  "conclusion": "[已被 resolution_2026_12_14 取代，保留作历史追溯] 密钥已正确写入 .env 并成功切换到 mode=api，但智谱上游判定该 Key 无效（HTTP 401）；真实模型成功路径当时未实测。系统未静默降级、未伪造成功。",
   "provider": "zhipu",
   "base_url": "https://open.bigmodel.cn/api/paas/v4",
   "configured_model": "glm-4.7",
@@ -67,5 +67,17 @@
     "真实 SSE 逐块生成与 delta.content 解析（上游鉴权阻塞）",
     "真实模型动态回复 / 多轮上下文 / 插话中断 / 中断续答 / 刷新历史 共 6 项"
   ],
-  "next_step": "在智谱控制台复制当前有效 Key 覆盖 .env 的 ZHIPUAI_API_KEY，把 ZHIPU_MOCK 改回 false，重启 python run.py，执行 python scripts/api_test.py。"
+  "next_step": "在智谱控制台复制当前有效 Key 覆盖 .env 的 ZHIPUAI_API_KEY，把 ZHIPU_MOCK 改回 false，重启 python run.py，执行 python scripts/api_test.py。",
+  "resolution_2026_12_14": {
+    "status": "RESOLVED",
+    "note": "用户换发有效 Key（id.secret 格式）后，上述待办已全部完成；本节的仍属首次失效 Key 时期的历史记录，保留以便追溯。",
+    "final_api_test": "python scripts/api_test.py -> 8/8 PASS，docs/api_test_results.json status=EXECUTED",
+    "final_browser": "Playwright + Edge：绿色 API · glm-4.7 徽章、真实回复 42 块 / 5.0s、console error=0",
+    "fixes": [
+      "build_messages() 为 greeting / idle 补协议级 user 触发消息，解决智谱 400/1214",
+      "AI_TRUST_ENV_PROXY=false 默认直连 + AI_STREAM_RETRIES=3 仅在未产出内容前重试，解决插话后代理拒连",
+      "api_test.py 补项目根 sys.path；A05 改以 ai:interrupted 帧为过期块分界线"
+    ],
+    "iteration": "ERROR(401) -> 4/8 -> 7/8 -> 8/8，详见 docs/TEST_REPORT.md §7 与 docs/CHANGELOG.md v2.6.0"
+  }
 }

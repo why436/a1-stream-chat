@@ -3,8 +3,8 @@
 基于 **FastAPI + WebSocket + asyncio + SQLite** 的实时对话演示项目：AI 会主动开口、边想边说，
 你可以在它说话的任何时刻插话，它会**立刻停下**，把已经说出口的话留在聊天记录里，再接上你的新问题继续聊。
 
-> 无大模型密钥也能完整演示：系统自动进入**明确标注的本地模拟流式模式**，
-> 界面顶部显示「本地模拟流式」徽章，不会冒充真实 API 调用。
+> 本机已配置智谱 `glm-4.7` 真实 API 并完成 **8/8 真实模型验收**（绿色「API · glm-4.7」徽章）。
+> 无密钥时仍自动进入**明确标注的本地模拟流式模式**（橙色徽章），不会冒充真实 API 调用。
 
 > 本题选做 **四、AI 应用软件 · A1 实时流式 AI 聊天系统（Alchemyst AI）**。
 
@@ -80,7 +80,11 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 4. 重启服务：`python run.py`（`python-dotenv` 在后端启动时读取 `.env`）。
 5. 验证：`GET /api/health` → `mode=api`、`provider=zhipu`、`mock_reason=""`；界面徽章变绿。
 
-> **当前本机状态（2026-12-14）**：密钥已填入 `.env` 并成功切到 `mode=api`（绿色「API · glm-4.7」），但智谱上游对 `/models` 与 `/chat/completions` 均返回 **HTTP 401「令牌已过期或验证不正确」**。已用 `trust_env=False/True` 两次独立直连确认与本地代码、系统代理、模型名无关，属于凭据失效。为了让考核演示不卡在报错页，`.env` 中**显式**设了 `ZHIPU_MOCK=true`（橙色徽章 + `mock_reason` 明确说明是手动开启，非静默降级）。换到有效 Key 后只需两步：覆盖 `ZHIPUAI_API_KEY`、把 `ZHIPU_MOCK` 改回 `false`，重启服务即可。完整探针记录见 `docs/real_api_probe_results.json`。
+> **当前本机状态（2026-12-14，已闭环）**：`.env` 已填有效智谱 Key、`ZHIPU_MOCK=false`，
+> 服务 `mode=api` / `provider=zhipu` / `glm-4.7`，界面绿色徽章；`/api/models` 真实查询到上游 13 个模型且 `available=true`。
+> 首个 Key 曾返回 401（凭据失效）、第二个 Key 接入时又发现并修复了 3 个真实缺陷（见 `docs/CHANGELOG.md` v2.5.1 / v2.6.0），
+> 最终 `python scripts/api_test.py` **8/8 通过**。排障过程与证据见 `docs/real_api_probe_results.json`；
+> 配置模板 `.env.example` 不含任何密钥。
 
 配置模板见 `.env.example`（**不含真实密钥**，可安全入库）。若改用 DeepSeek，把 `AI_PROVIDER` 改为 `deepseek` 并填 `DEEPSEEK_API_KEY` 即可，代码无需改动。官方端点若返回 400「模型不存在」，先访问 `/api/models` 查真实模型名，再改对应 `*_MODEL`。
 
@@ -93,10 +97,14 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 | 代码检查 | `python -m compileall -q backend scripts run.py` / `node --check frontend/app.js` | 通过 | 只证明语法正确 |
 | 模拟模式回归 | `python scripts/smoke_test.py` | **13/13 通过** | 独立测试库 + 强制 MOCK，验证 WS / 插话 / 持久化等 13 项功能 |
 | 注入测试（模拟故障） | `python scripts/error_injection_test.py` | **7/7 通过** | 本地假上游，验证 401 / 402 / 429 / 500 / 非 SSE / 空流 / 断连时错误帧明确且脱敏；**不是真实 API 测试** |
-| 真实大模型 API 测试 | `python scripts/api_test.py` | **已尝试，上游 401 拦截（ERROR）** | 8 项：配置+模型可用 / 连接 / 流式 / 动态回复 / 多轮上下文 / 插话中断 / 中断续答 / 刷新历史。真实 `mode=api` 下 A00 失败、A01 通过、A02 被 `AI_AUTH_FAILED` 错误帧中断；结果写 `docs/api_test_results.json`（`cases=[]`），**不产生任何假成功结果** |
-| 真实 API 失败链路验证 | 直连上游 + WS 探针 + Playwright/Edge | **R01~R08 探针见 `docs/real_api_probe_results.json`** | 3 次独立上游探测均 401；真实 WS 错误帧带 `code`/`hint`/`provider`/`partial_saved` 且不含密钥；浏览器显示中文 toast 与「生成失败」状态，console 0 错误 |
+| 真实大模型 API 测试 | `python scripts/api_test.py` | **8/8 通过（真实智谱 glm-4.7）** | 配置+模型可用 / 连接且密钥不下发 / 真实 SSE 逐块 / 3 条不同输入动态回复 / 多轮上下文记忆「蓝鲸」 / 插话中断且无过期块 / 打断位置续答 / 重连历史保留。结果 `docs/api_test_results.json`（`status=EXECUTED`） |
+| 真实 API 失败链路验证 | 直连上游 + WS 探针 + Playwright/Edge | **R01~R08 见 `docs/real_api_probe_results.json`** | 失效 Key 时期：3 次独立上游探测均 401；真实 WS 错误帧带 `code`/`hint`/`provider`/`partial_saved` 且不含密钥；浏览器显示中文 toast 与「生成失败」状态，console 0 错误。有效 Key 时期浏览器实测：绿色徽章、42 块真实流式回复、console 0 错误 |
 
-> 诚实边界：本机已配置智谱 Key，**确实向智谱官方端点发起过请求**，但上游返回 401「令牌已过期或验证不正确」，因此**真实模型的成功路径仍未实测**：SSE 逐块生成、动态回复、多轮上下文、插话中断、中断续答、刷新历史这 6 项尚无真实结论。系统没有静默降级伪造成功，也没有伪造任何测试结果。当前演示用显式 `ZHIPU_MOCK=true` 保持可用并全程橙色标注；换成有效 Key 改回 `false` 后再跑 `python scripts/api_test.py`，结果才会是真实成功结论。
+> 诚实边界：以上 8/8 是**向智谱官方端点发起真实调用**的结果，不是模拟或注入测试；
+> 模拟回归 13/13、注入测试 7/7 属于另外两层，互不混称。
+> 期间真实发生过 1 次 400/1214、2 次上游 `Connection error.` 与 1 次测试脚本竞态，
+> 均在 `docs/TEST_REPORT.md` §4/§6/§7 与 `docs/CHANGELOG.md` 如实记录并给出修复，
+> 没有静默降级、没有删改失败记录、没有伪造任何结果。
 
 ### 环境变量一览
 
@@ -107,7 +115,7 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 | `ZHIPU_API_BASE` / `ZHIPU_MODEL` | 智谱官方端点 / `glm-4.7` | 智谱专属覆盖 |
 | `DEEPSEEK_API_KEY` | 空 | DeepSeek 密钥 |
 | `DEEPSEEK_API_BASE` / `DEEPSEEK_MODEL` | DeepSeek 官方端点 / `deepseek-chat` | DeepSeek 专属覆盖 |
-| `DEEPSEEK_MOCK` / `ZHIPU_MOCK` / `ALCHEMYST_MOCK` / `AI_MOCK` | `false`（本机当前 `ZHIPU_MOCK=true`） | 任一为 true 强制降级并在徽章/`mock_reason` 标注 |
+| `DEEPSEEK_MOCK` / `ZHIPU_MOCK` / `ALCHEMYST_MOCK` / `AI_MOCK` | `false` | 任一为 true 强制降级并在徽章/`mock_reason` 标注（本机为 `false`，真实模式） |
 | `AI_API_KEY` / `ALCHEMYST_API_KEY` | 空 | 通用别名（接任意 OpenAI 兼容端点） |
 | `AI_BASE_URL` / `ALCHEMYST_API_BASE` | 跟随预设 | 通用端点覆盖 |
 | `AI_MODEL` / `ALCHEMYST_MODEL` | 跟随预设 | 通用模型覆盖 |
@@ -116,6 +124,8 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 | `MAX_MESSAGE_LENGTH` | `2000` | 单条消息上限 |
 | `CONTEXT_MESSAGE_LIMIT` | `20` | 构造上下文携带的最近消息条数 |
 | `AI_REQUEST_TIMEOUT_SECONDS` | `60` | 真实 API 请求超时 |
+| `AI_STREAM_RETRIES` | `3` | 上游瞬时故障在「尚未产出任何文本块」前的最大尝试次数；开始输出后绝不重试 |
+| `AI_TRUST_ENV_PROXY` | `false`（直连） | 是否让上游请求遵循系统 `HTTP_PROXY`/`HTTPS_PROXY`；本机代理在插话取消后会短暂拒连 |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | `python run.py` 监听配置 |
 | `ALCHEMYST_DB_PATH` | `data/chat.db` | 测试隔离用，见自动化测试 |
 
@@ -240,6 +250,8 @@ python scripts/api_test.py               # 真实 API 8 项验收；非 mode=api
 | 等不到 AI 主动询问 | 调小 `IDLE_TIMEOUT_SECONDS`（如 `8`）；**一轮沉默只问一次**，问过以后要等用户再发言才会重新计时，页面挂着不会刷屏 |
 | 数据库残留「生成中」消息 | 服务启动时 `repair_streaming_messages()` 会自动修复，无需手工处理 |
 | 模型名不存在 / 400 | 访问 `/api/models` 查上游真实模型列表，改对应 `ZHIPU_MODEL` / `DEEPSEEK_MODEL` 后重启 |
+| `400 / 1214 messages 参数非法` | 智谱要求 `messages` 至少含一条 `user` 消息。本项目已在 `build_messages()` 为「AI 主动发起 / 空闲询问」补协议级触发消息（不落库、不显示），错误码 `AI_BAD_MESSAGES` 会给出明确提示 |
+| 插话后偶发 `Connection error.` | Windows 系统代理在强关 SSE 流后可能短暂拒连。默认 `AI_TRUST_ENV_PROXY=false` 直连；需要代理时改 `true`。另有 `AI_STREAM_RETRIES=3`，仅在**尚未产出任何文本块**前重试，绝不重复已落库内容 |
 | 真实 API 报错 | 前端按错误码显示明确提示（401 鉴权 / 402 余额 / 429 限流 / 5xx / 超时 / 非 SSE 等）与修复建议，已生成部分标 `interrupted` 并落库；检查密钥、基地址、模型名与网络，**系统不会静默降级伪造成功** |
 
 ---
@@ -273,7 +285,7 @@ git push -u origin main
 - 单进程内存任务表：多 worker / 多机部署需引入 Redis 等外部协调，本项目定位为单机教学与考核演示。
 - 上下文取最近 20 条消息，未做 token 预算与长对话摘要压缩。
 - 无用户认证与多租户隔离。
-- MOCK 降级流只是明确标注的**占位流**（回显输入 / 轮次 / 打断位置），不产生语义回答、不伪装真实 AI；本机智谱 Key 被上游 401 拒绝，真实 API 成功链路**未做成功验证**，仅验证了真实失败链路（四层测试区分见 §2，详见 `docs/TEST_REPORT.md` §5~6 与 `docs/real_api_probe_results.json`）。
+- MOCK 降级流只是明确标注的**占位流**（回显输入 / 轮次 / 打断位置），不产生语义回答、不伪装真实 AI；真实 API 链路已在**智谱 glm-4.7** 上完成 8/8 真实验收，但 DeepSeek 分支与其他模型仅做预设级离线探测，未逐一真实调用（分层见 §2，详见 `docs/TEST_REPORT.md` §5~7）。
 
 ---
 

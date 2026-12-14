@@ -1,9 +1,70 @@
 {
   "layer": "real_api",
-  "status": "REFUSED",
-  "reason": "/api/health 返回 mode=mock，mock_reason=DEEPSEEK_MOCK / ZHIPU_MOCK / ALCHEMYST_MOCK / AI_MOCK 被显式设为 true。真实模型验收未执行：没有发起任何模型调用，也没有产生任何测试结果。",
-  "health_mode": "mock",
-  "mock_reason": "DEEPSEEK_MOCK / ZHIPU_MOCK / ALCHEMYST_MOCK / AI_MOCK 被显式设为 true",
-  "generated_at": "2026-12-14T09:26:37",
-  "cases": []
+  "status": "EXECUTED",
+  "url": "http://127.0.0.1:8000",
+  "configured_model": "glm-4.7",
+  "model_check": {
+    "checked": true,
+    "provider": "zhipu",
+    "api_base": "https://open.bigmodel.cn/api/paas/v4",
+    "configured_model": "glm-4.7",
+    "available": true,
+    "hint": ""
+  },
+  "model_count": 13,
+  "passed": 8,
+  "total": 8,
+  "elapsed_seconds": 48.6,
+  "generated_at": "2026-12-14T09:38:24",
+  "note": "第 8 项 API 异常提示由 scripts/error_injection_test.py 独立验证",
+  "cases": [
+    {
+      "id": "A00",
+      "name": "配置正确 + 模型真实可用",
+      "passed": true,
+      "detail": "mode=api, provider=zhipu, model=glm-4.7, base=https://open.bigmodel.cn/api/paas/v4；/api/models 真实查询确认模型可用，上游共 13 个模型"
+    },
+    {
+      "id": "A01",
+      "name": "真实模型连接与密钥不下发",
+      "passed": true,
+      "detail": "hello.mode=api, provider=zhipu, model=glm-4.7；未下发任何密钥字段"
+    },
+    {
+      "id": "A02",
+      "name": "真实流式输出（逐块到达，非一次性）",
+      "passed": true,
+      "detail": "真实 SSE 逐块：61 块 / 113 字 / 首末块间隔 0.37s，拼接与定稿一致"
+    },
+    {
+      "id": "A03",
+      "name": "不同输入产生不同的动态真实回复",
+      "passed": true,
+      "detail": "3 条不同主题输入 → 3 条互不相同回复，长度=[44, 64, 32]，且均非模拟占位文本"
+    },
+    {
+      "id": "A04",
+      "name": "连续多轮上下文与语义记忆",
+      "passed": true,
+      "detail": "连续两轮上下文注入 14 条 messages，含 6 条用户输入；模型正确回忆「蓝鲸」"
+    },
+    {
+      "id": "A05",
+      "name": "插话中断 / 取消任务 / 保留已生成部分 / 无过期块",
+      "passed": true,
+      "detail": "第 4 个真实流式块后插话：旧任务取消、保留 15 字、DB status=interrupted；取消确认后 2s 内旧任务 0 个过期块"
+    },
+    {
+      "id": "A06",
+      "name": "中断后依据历史 + 打断位置 + 新输入继续生成",
+      "passed": true,
+      "detail": "新回复 3 字 / 2 块；上下文含打断标记，DB 最新状态=complete"
+    },
+    {
+      "id": "A07",
+      "name": "刷新页面 / 重连后历史记录保留",
+      "passed": true,
+      "detail": "关闭 WS 并重新连接后恢复 17 条消息，id 顺序一致，含 interrupted 标记（等价于刷新页面）"
+    }
+  ]
 }

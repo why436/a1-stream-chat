@@ -5,6 +5,34 @@
 
 ---
 
+## v2.6.0 — 真实智谱 API 全链路打通，8/8 验收通过（2026-12-14）
+
+### 真实缺陷与修复（均由真实调用暴露，非预想）
+
+| 问题 | 根因 | 修复 |
+|------|------|------|
+| `400 / 1214 messages 参数非法` | 智谱要求 `messages` 至少含一条 `user`；「AI 主动发起 / 空闲询问」在 DB 中没有用户消息，`build_messages()` 只产出 system | `backend/ai_service.py::build_messages()` 在无 user 轮次时补**协议级触发消息**（greeting / idle / 常规三种），不落库、不显示在界面，界面仍是 AI 主动开口；新增 `AI_BAD_MESSAGES` 错误码，避免把 1214 误报成「模型名不存在」 |
+| 插话取消后连续 9 次 `Connection error.` | Windows 系统代理在强关 SSE 流后短暂拒连（本机 `HTTPS_PROXY` 已设置） | 上游改用 `httpx.AsyncClient(trust_env=False)` 显式传给 `AsyncOpenAI`，新增 `AI_TRUST_ENV_PROXY`（默认 false 直连，需要代理可开启）；`AI_STREAM_RETRIES=3` 仅在**尚未产出任何 delta** 前对连接错误/超时/5xx/限流重试，一旦开始输出绝不重试，避免重复落库；SDK `max_retries=2` |
+| 测试脚本两处自身缺陷 | `python scripts/api_test.py` 时 `sys.path[0]=scripts/`，`build_context_check` 无法 `import backend`；A05 把「插话发出→服务端确认取消」之间的在途正常块误判成过期块 | 脚本加入项目根 `sys.path`；A05 改为以服务端 `ai:interrupted` 帧为分界线统计过期块 |
+| 首个 Key 401 失效后的演示状态 | 见 v2.5.1 | 换有效 Key 后 `ZHIPU_MOCK=false`，恢复 `mode=api` 绿色徽章 |
+
+### 真实验收结果（严格分层）
+
+| 层 | 结果 |
+|---|---|
+| 真实智谱 `glm-4.7` API | `python scripts/api_test.py` **8/8 通过**：A00 配置/模型可用（上游 13 模型）、A01 连接且密钥不下发、A02 61 块真实 SSE、A03 三条不同主题三条不同回复、A04 多轮记忆「蓝鲸」、A05 插话保留 15 字且取消后 0 过期块、A06 打断位置续答、A07 重连恢复 17 条历史。结果 `docs/api_test_results.json` = `status=EXECUTED` |
+| 真实浏览器 | Playwright + Edge：绿色「API · glm-4.7」、真实回复 42 块 · 5.0s、状态「回复完成」、console error=0 |
+| MOCK 回归 | `smoke_test.py` **13/13**；`error_injection_test.py` **7/7** |
+| 迭代过程 | ERROR（401）→ 4/8 → 7/8 → **8/8**，四轮真实记录与根因见 `docs/TEST_REPORT.md` §7 |
+
+### 文档同步
+
+README §2/§5/§8/§10、`docs/TEST_REPORT.md` §5/§7、`docs/DEFENSE.md`、`docs/real_api_probe_results.json`
+去掉「真实 API 未实测」的过期结论，补齐 1214 / 代理 / 重试排障项与 `AI_STREAM_RETRIES`、`AI_TRUST_ENV_PROXY` 两个变量；
+`.env.example` 同步（**仍不含任何密钥**）。`.env` 本身始终被 `.gitignore` 排除，未进入任何提交。
+
+---
+
 ## v2.5.1 — 真实智谱 Key 接入实测：上游 401，显式恢复演示模式（2026-12-14）
 
 ### 实际做了什么

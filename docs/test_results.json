@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-14 09:26:37",
+  "timestamp": "2026-12-14 09:39:08",
   "mode": "mock (无密钥，明确标注的本地模拟流式)",
   "base_url": "http://127.0.0.1:8765",
   "total": 13,
@@ -28,13 +28,13 @@
       "id": "C04",
       "name": "用户消息流式回复 / 状态机 / 时间戳",
       "passed": true,
-      "detail": "thinking→streaming→done 齐全，44 块，时间戳 2026-12-14T01:26:07"
+      "detail": "thinking→streaming→done 齐全，44 块，时间戳 2026-12-14T01:38:40"
     },
     {
       "id": "C05",
       "name": "插话取消任务 / 保留已生成部分 / 续答",
       "passed": true,
-      "detail": "旧任务取消成功：保留 15 字，DB status=interrupted，新回复 #128 已接续"
+      "detail": "旧任务取消成功：保留 12 字，DB status=interrupted，新回复 #138 已接续"
     },
     {
       "id": "C06",

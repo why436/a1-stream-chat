@@ -175,3 +175,16 @@ README 把「无密钥 MOCK 模式」写在最前面，避免考核现场因为�
 - 只给代码不讲原理 → 每个模块配一段"对着代码讲"的说明；
 - 把模拟模式说成真实 API 调用 → 全项目统一标注 MOCK，测试报告明确写出真实 API 链路**未实测**；
 - 答辩时无法复现"等待主动询问" → 顶部倒计时 + `.env` 阈值可调 + GIF 分镜脚本给出时间控制。
+
+---
+
+## 阶段 8 之后 · 真实 API 交付闭环补记（2026-12-14）
+
+以上 8 阶段记录的是 v2.2 时期的状态，其中「真实 API 链路未实测」是当时的**真实结论，不是遗漏**。
+后续补齐过程与最终结论：
+
+- ① 完成：智谱有效 Key 接入、`mode=api` 真实运行、8 项真实 API 验收全部通过、真实浏览器复核。
+- ② 技术：`PROVIDER_PRESETS` 多服务商切换、`AsyncOpenAI` SSE 逐块、协议级 user 触发消息、直连代理策略与有界重试。
+- ③ 关键代码：`backend/ai_service.py` 的 `build_messages()` / `_api_stream()` / `_classify()`，`scripts/api_test.py`。
+- ④ 验证：`api_test.py` 8/8（真实）、`smoke_test.py` 13/13（MOCK）、`error_injection_test.py` 7/7（注入），三层分列。
+- ⑤ 错误与解决：401 失效 Key → 换 Key；400/1214 → 补 user 触发消息；插话后 `Connection error.` → 直连 + 未产出前重试；测试脚本 `sys.path` 与竞态断言修正。四轮 ERROR→4/8→7/8→8/8 详见 `docs/TEST_REPORT.md` §7 与 `docs/CHANGELOG.md` v2.6.0。
