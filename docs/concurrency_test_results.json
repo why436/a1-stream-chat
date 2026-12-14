@@ -1,0 +1,55 @@
+{
+  "timestamp": "2026-12-14 18:10:42",
+  "mode": "mock (无密钥，明确标注的本地模拟流式；本测试不发起真实模型调用)",
+  "base_url": "http://127.0.0.1:8791",
+  "focus": "并发控制锁序 / 插话原子性 / 会话帧归属 / 浏览器串台",
+  "total": 6,
+  "passed": 6,
+  "skipped": 0,
+  "failed": 0,
+  "browser_layer": "executed",
+  "results": [
+    {
+      "id": "P01",
+      "name": "多连接并发插话原子性",
+      "passed": true,
+      "detail": "3 连接 / 6 条并发插话：用户消息 6/6 落库，AI 消息 7 条中仅 1 条 complete、0 条 streaming、0 个过期块、0 个 INTERNAL_ERROR",
+      "elapsed_ms": 3299
+    },
+    {
+      "id": "P02",
+      "name": "双会话并行生成帧隔离",
+      "passed": true,
+      "detail": "A/B 双会话并行流式：B 收到 49 个会话帧，0 个来自 A；DB 内容互不混串，全部帧 session_id 正确",
+      "elapsed_ms": 2567
+    },
+    {
+      "id": "P03",
+      "name": "生成中快速切换会话不串台",
+      "passed": true,
+      "detail": "生成中 A→B 切换：后续 25 个会话帧全部属于 B、0 个 A 泄漏；切回 A 恢复 3 条正确消息",
+      "elapsed_ms": 1577
+    },
+    {
+      "id": "P04",
+      "name": "生成中删除会话竞态",
+      "passed": true,
+      "detail": "生成中删除：级联删除干净、0 个残留帧、无 streaming 僵尸行，新会话可正常生成",
+      "elapsed_ms": 3813
+    },
+    {
+      "id": "P05",
+      "name": "同会话多连接广播一致性",
+      "passed": true,
+      "detail": "同会话 2 连接收到完全相同的 39 个增量块，顺序与 message_id 一致",
+      "elapsed_ms": 2490
+    },
+    {
+      "id": "P06",
+      "name": "真实浏览器会话归属守卫",
+      "passed": true,
+      "detail": "A 生成中切换到 B：B 的 1 个气泡无重复、无 A 的文本残留，console error=0",
+      "elapsed_ms": 4008
+    }
+  ]
+}

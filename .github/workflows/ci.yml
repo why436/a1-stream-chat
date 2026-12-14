@@ -9,9 +9,9 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
@@ -26,3 +26,8 @@ jobs:
       # 真实启动服务、真实 WebSocket 连接、真实读写 SQLite；无密钥走 MOCK 模式
       - name: End-to-end WebSocket test
         run: python scripts/smoke_test.py
+
+      # 并发控制与会话归属专项：多连接并发插话 / 帧隔离 / 快速切换 / 删除竞态
+      # 浏览器层（P06）需 Playwright + Edge，CI 明确记为 SKIPPED，不冒充已测
+      - name: Concurrency and session isolation test
+        run: python scripts/concurrency_test.py
