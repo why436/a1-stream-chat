@@ -40,6 +40,9 @@ import httpx
 import websockets
 
 ROOT = Path(__file__).resolve().parent.parent
+# 从 scripts/ 直接执行时 sys.path[0] 是 scripts/，需显式加入项目根才能 import backend
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 DB_PATH = ROOT / "data" / "chat.db"
 RESULT_PATH = ROOT / "docs" / "api_test_results.json"
 LAYER = "real_api"
@@ -343,13 +346,16 @@ async def run(base: str, health: dict, model_check: dict) -> list[dict]:
                 "AND status = 'interrupted' AND id = ?", (sid, old_mid)
             )
             assert row and row[0]["n"] > 0, "数据库未找到 interrupted 记录"
-            # 关键：插话之后，旧任务的 message_id 不应再出现任何 ai:chunk
+            # 关键：以「服务端确认取消」的 ai:interrupted 帧为分界线。
+            # 从发出插话到服务端处理取消之间存在网络与调度延迟，此前的块属于正常在途内容，
+            # 只有中断帧之后仍出现旧 message_id 的 ai:chunk 才是真正的过期块。
+            after_cancel = c.mark()
             await asyncio.sleep(2.0)
-            stale = c.chunks_of(old_mid, interrupted_mark)
-            assert not stale, f"插话后旧任务仍广播了 {len(stale)} 个过期块"
+            stale = c.chunks_of(old_mid, after_cancel)
+            assert not stale, f"服务端确认取消后旧任务仍广播了 {len(stale)} 个过期块"
             return (
                 f"第 4 个真实流式块后插话：旧任务取消、保留 {len(partial)} 字、"
-                f"DB status={row[0]['status']}；插话后 2s 内旧任务 0 个过期块"
+                f"DB status={row[0]['status']}；取消确认后 2s 内旧任务 0 个过期块"
             )
 
         await case("A05", "插话中断 / 取消任务 / 保留已生成部分 / 无过期块", a05)

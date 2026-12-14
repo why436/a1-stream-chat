@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")  # 显式指定项目根，避免依赖启动时的 cwd
+log = logging.getLogger("alchemyst.ai")
 
 SYSTEM_PROMPT = (
     "你是 Alchemyst AI，正在进行一场类似「文字电话」的实时对话："
@@ -197,6 +199,12 @@ class AIService:
         self.mock_delay: float = _env_float("MOCK_CHUNK_DELAY", 0.06)
         self.context_limit: int = _env_int("CONTEXT_MESSAGE_LIMIT", 20)
         self.request_timeout: float = _env_float("AI_REQUEST_TIMEOUT_SECONDS", 60.0)
+        # 上游偶发 Connection error / 5xx / 限流时，在「尚未产出任何 delta」前重试，
+        # 避免重复内容；一旦开始输出就绝不重试（否则会与已落库片段冲突）。
+        self.stream_retries: int = _env_int("AI_STREAM_RETRIES", 3)
+        # Windows 常设系统级 HTTPS_PROXY；实测「插话强关 SSE 后」经该代理的新请求
+        # 会连续 Connection error。默认让上游客户端直连，需要代理时显式开启此开关。
+        self.trust_env_proxy: bool = _env_bool("AI_TRUST_ENV_PROXY", False)
 
     @property
     def mode(self) -> str:
@@ -341,6 +349,20 @@ class AIService:
                 if item.get("status") == "interrupted":
                     text += " [回复在此处被用户打断，未完成]"
                 messages.append({"role": "assistant", "content": text})
+
+        # 智谱等 OpenAI 兼容端点要求 messages 至少含一条 user 消息，
+        # 仅 system 会返回 400 / 1214「messages 参数非法」。
+        # greeting / idle 由服务端主动触发，DB 里没有对应用户消息，
+        # 因此这里补一条**协议级触发消息**：不写入数据库、不显示在界面，
+        # 界面上仍表现为 AI 主动发起对话。
+        if not any(m["role"] == "user" for m in messages):
+            if ctx.trigger == "greeting":
+                trigger_text = "[会话刚建立，还没有用户发言。请你主动开口问候并提出一个开放话题]"
+            elif ctx.trigger == "idle":
+                trigger_text = "[用户暂时没有发言。请你主动、简短地询问一句]"
+            else:
+                trigger_text = ctx.user_text.strip() or "请继续"
+            messages.append({"role": "user", "content": trigger_text})
         return messages
 
     # ---------------- 流式生成 ----------------
@@ -362,68 +384,97 @@ class AIService:
         保证旧任务不再从网络读到内容（避免插话后消息混乱）。
         """
         from openai import AsyncOpenAI
+        import httpx
 
-        client = AsyncOpenAI(
-            api_key=self.api_key,
-            base_url=self.api_base,
-            timeout=self.request_timeout,
-            max_retries=1,  # 401 / 402 之类错误不重试，尽快给出明确提示
-        )
-        stream = None
-        try:
-            stream = await client.chat.completions.create(
-                model=self.model,
-                messages=self.build_messages(ctx),
-                stream=True,
+        messages = self.build_messages(ctx)
+        retryable = {"AI_CONNECTION_FAILED", "AI_TIMEOUT", "AI_UPSTREAM_5XX", "AI_RATE_LIMIT"}
+        last_error: AIServiceError | None = None
+
+        for attempt in range(1, max(1, self.stream_retries) + 1):
+            http_client = httpx.AsyncClient(
+                trust_env=self.trust_env_proxy, timeout=self.request_timeout
             )
-            # 显式校验上游确实是 SSE：若 stream=true 未生效、上游直接返回
-            # 一次性 JSON，绝不能把它伪装成「流式」，必须报明确错误。
-            response = getattr(stream, "response", None)
-            ctype = (
-                (response.headers.get("content-type") or "").lower()
-                if response is not None else ""
+            client = AsyncOpenAI(
+                api_key=self.api_key,
+                base_url=self.api_base,
+                timeout=self.request_timeout,
+                max_retries=2,  # SDK 层再兜一次连接建立阶段的瞬时故障
+                http_client=http_client,
             )
-            if ctype and "text/event-stream" not in ctype:
-                raise AIServiceError(
-                    f"上游返回 Content-Type={ctype}，不是 SSE 流式响应（stream=true 未生效）",
-                    "AI_STREAM_UNSUPPORTED",
-                    "本项目不会把一次性响应伪装成流式。请确认服务端支持 "
-                    "stream=true，或更换 OpenAI 兼容端点。",
-                )
+            stream = None
             produced = False
-            async for chunk in stream:
-                if not chunk.choices:
-                    continue
-                delta = chunk.choices[0].delta.content
-                if delta:
-                    produced = True
-                    yield delta  # 真实流式：一块都不缓存
-            if not produced:
-                raise AIServiceError(
-                    "模型本次未返回任何可见文本（SSE 流正常结束但 content 为空）",
-                    "AI_EMPTY_REPLY",
-                    "可能是思考模式只返回 reasoning_content；请确认 "
-                    f"{self.model_env_name} 是否为非思考模式模型，"
-                    "或访问 /api/models 查看可用模型。",
+            try:
+                stream = await client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    stream=True,
                 )
-        except asyncio.CancelledError:
-            # 插话取消：不在已取消的任务里 await，收尾交给 _cancel_active
-            raise
-        except AIServiceError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            # from None：避免原始异常链把请求头/密钥带进日志
-            raise self._classify(exc) from None
-        finally:
-            if stream is not None:
+                # 显式校验上游确实是 SSE：若 stream=true 未生效、上游直接返回
+                # 一次性 JSON，绝不能把它伪装成「流式」，必须报明确错误。
+                response = getattr(stream, "response", None)
+                ctype = (
+                    (response.headers.get("content-type") or "").lower()
+                    if response is not None else ""
+                )
+                if ctype and "text/event-stream" not in ctype:
+                    raise AIServiceError(
+                        f"上游返回 Content-Type={ctype}，不是 SSE 流式响应（stream=true 未生效）",
+                        "AI_STREAM_UNSUPPORTED",
+                        "本项目不会把一次性响应伪装成流式。请确认服务端支持 "
+                        "stream=true，或更换 OpenAI 兼容端点。",
+                    )
+                async for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    delta = chunk.choices[0].delta.content
+                    if delta:
+                        produced = True
+                        yield delta  # 真实流式：一块都不缓存
+                if not produced:
+                    raise AIServiceError(
+                        "模型本次未返回任何可见文本（SSE 流正常结束但 content 为空）",
+                        "AI_EMPTY_REPLY",
+                        "可能是思考模式只返回 reasoning_content；请确认 "
+                        f"{self.model_env_name} 是否为非思考模式模型，"
+                        "或访问 /api/models 查看可用模型。",
+                    )
+                return
+            except asyncio.CancelledError:
+                # 插话取消：不在已取消的任务里 await，收尾交给 _cancel_active
+                raise
+            except AIServiceError as exc:
+                if exc.code not in retryable or produced or attempt >= self.stream_retries:
+                    raise
+                last_error = exc
+            except Exception as exc:  # noqa: BLE001
+                # from None：避免原始异常链把请求头/密钥带进日志
+                err = self._classify(exc)
+                if err.code not in retryable or produced or attempt >= self.stream_retries:
+                    raise err from None
+                last_error = err
+            finally:
+                if stream is not None:
+                    try:
+                        await stream.close()
+                    except BaseException:
+                        pass
                 try:
-                    await stream.close()
+                    await client.close()
                 except BaseException:
                     pass
-            try:
-                await client.close()
-            except BaseException:
-                pass
+                # SDK 不会替调用方关闭外部传入的 http_client
+                try:
+                    await http_client.aclose()
+                except BaseException:
+                    pass
+            # 退避本身是取消点：用户在此期间插话仍能立刻取消
+            log.warning("上游瞬时故障，第 %d/%d 次重试（%s）", attempt, self.stream_retries,
+                        safe_text(str(last_error)))
+            await asyncio.sleep(0.4 * attempt)
+
+        raise last_error or AIServiceError(
+            "重试后仍无法取得上游流式响应", "AI_UPSTREAM_ERROR", "请检查网络与服务商状态后重试。"
+        )
 
     def _classify(self, exc: Exception) -> AIServiceError:
         """把 SDK 异常映射成用户可读的错误码 + 修复建议，消息一律脱敏。"""
@@ -466,9 +517,17 @@ class AIService:
             return AIServiceError(
                 f"无法连接模型服务：{raw}",
                 "AI_CONNECTION_FAILED",
-                "请检查网络、系统代理（HTTP_PROXY/HTTPS_PROXY）与 .env 中的接口地址。",
+                "请检查网络与 .env 中的接口地址；若使用系统代理，可设 AI_TRUST_ENV_PROXY=true 让上游请求走代理。"
+                "本项目默认直连以规避本机代理在插话取消后短暂拒连的问题。",
             )
         if status == 400 or name == "BadRequestError":
+            if "1214" in raw or "messages 参数非法" in raw or "messages" in low and "invalid" in low:
+                return AIServiceError(
+                    f"上下文格式被上游拒绝（HTTP 400 / 1214）：{raw}",
+                    "AI_BAD_MESSAGES",
+                    "messages 至少需要一条 user 消息且不能为空；本项目已在 build_messages() 为主动发起场景补协议级触发消息。"
+                    "若仍报错，请检查历史中是否存在空内容或非法角色，并查看服务端日志。",
+                )
             return AIServiceError(
                 f"请求被上游拒绝（HTTP 400）：{raw}",
                 "AI_BAD_REQUEST",
