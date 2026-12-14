@@ -5,6 +5,27 @@
 
 ---
 
+## v2.5.1 — 真实智谱 Key 接入实测：上游 401，显式恢复演示模式（2026-12-14）
+
+### 实际做了什么
+
+| 改动 | 作用 |
+|------|------|
+| `.env`（不入库） | 由本人提供后把智谱 Key 写入 `ZHIPUAI_API_KEY`；服务从 `mode=mock` 切到 `mode=api`（绿色「API · glm-4.7」）。密钥格式校验：32 位十六进制、无空格/引号；`git check-ignore .env` 命中；未打印、未提交、未出现在任何 WS 帧 |
+| 上游诊断 | `/api/models`、直连 `/models`（`trust_env` 开/关各一次）、直连 `/chat/completions` 共 4 次真实请求均为 **HTTP 401「令牌已过期或验证不正确」** → 排除本地代码、系统代理、模型名、端点权限，定位为智谱凭据失效 |
+| `scripts/api_test.py` 实跑 | A00 FAIL / A01 PASS / A02 被 `AI_AUTH_FAILED` 中断；结果 `status=ERROR`、`cases=[]`，**无假成功记录**（原始 reason 见 `docs/TEST_REPORT.md` §6） |
+| 真实失败链路验证 | WS 探针 10 帧：`error` 带 `code`/`hint`/`provider`/`partial_saved=false`，消息标 `interrupted`，密钥零泄漏；Playwright + Edge 实测中文错误 toast 与「生成失败」状态、console 0 错误 → 证明不会静默降级或伪装成功 |
+| `.env` 显式降级 | 设 `ZHIPU_MOCK=true` 并重启，`mock_reason` 明确写明「被显式设为 true」；清理 5 个探针会话后 `session_count=0`。**这是显式的、标注清楚的演示开关，不是静默回退** |
+| 文档与证据 | 新增 `docs/real_api_probe_results.json`（R01~R08）；README §2/§4/§10 与 `docs/TEST_REPORT.md` §5/§6 同步真实结论，改正此前「从未向服务商发起过请求」的过期表述 |
+
+### 验收复核
+
+`compileall` + `node --check` 通过；`smoke_test.py` **13/13**；`api_test.py` 在恢复演示模式后按守门逻辑明确 REFUSED。
+**真实模型生成成功路径仍未实测**（SSE 逐块、动态回复、多轮、插话、续答、刷新历史 6 项），
+原因是上游 401，不以伪造结果掩盖。取得有效 Key 后改 `ZHIPUAI_API_KEY` 与 `ZHIPU_MOCK=false`、重启、再跑 `api_test.py` 即可闭环。
+
+---
+
 ## v2.5.0 — 真实流式 API 接入 + 多服务商预设（智谱 / DeepSeek）（2026-12-14）
 
 ### 代码改动（均已在本地验证）
@@ -33,7 +54,7 @@
 
 ### 刻意未完成（等待本人填密钥）
 
-本机 `.env` 的 `ZHIPUAI_API_KEY` 与 `DEEPSEEK_API_KEY` 均为空，环境变量也未设置，
+v2.5.0 交付当时，本机 `.env` 的 `ZHIPUAI_API_KEY` 与 `DEEPSEEK_API_KEY` 均为空，环境变量也未设置，
 服务 `mode=mock`。**真实大模型 API 的成功路径从未实测**，不编造配置、不伪造结果。
 填入密钥并重启服务后执行 `python scripts/api_test.py` 才是真实测试。
 

@@ -1,0 +1,71 @@
+{
+  "layer": "real_api_attempt",
+  "date": "2026-12-14",
+  "conclusion": "密钥已正确写入 .env 并成功切换到 mode=api，但智谱上游判定该 Key 无效（HTTP 401）；真实模型成功路径仍未实测。系统未静默降级、未伪造成功。",
+  "provider": "zhipu",
+  "base_url": "https://open.bigmodel.cn/api/paas/v4",
+  "configured_model": "glm-4.7",
+  "key_handling": {
+    "written_to": ".env / ZHIPUAI_API_KEY",
+    "format_check": "len=32, all_hex=true, no_whitespace, no_quotes, no_dot",
+    "gitignored": true,
+    "printed_in_chat_or_logs": false,
+    "committed": false,
+    "leaked_in_websocket_frames": false
+  },
+  "cases": [
+    {
+      "id": "R01",
+      "name": ".env 填写后服务切换真实模式",
+      "passed": true,
+      "detail": "GET /api/health -> status=ok, mode=api, provider=zhipu, model=glm-4.7, mock_reason=\"\"；git check-ignore .env 命中"
+    },
+    {
+      "id": "R02",
+      "name": "上游模型列表查询",
+      "passed": false,
+      "detail": "GET /api/models -> checked=false, code=AI_AUTH_FAILED, HTTP 401「令牌已过期或验证不正确」"
+    },
+    {
+      "id": "R03",
+      "name": "直连上游 /models 排除代理干扰",
+      "passed": false,
+      "detail": "httpx trust_env=False 与 True 两次独立请求均 401，同一错误消息，排除本地代码与系统代理因素"
+    },
+    {
+      "id": "R04",
+      "name": "直连上游 /chat/completions 最小化调用",
+      "passed": false,
+      "detail": "HTTP 401 同一错误消息，确认鉴权失败而非 /models 端点权限或模型名问题"
+    },
+    {
+      "id": "R05",
+      "name": "真实 API 8 项验收脚本",
+      "passed": false,
+      "detail": "A00 FAIL（模型查询未通过）/ A01 PASS（hello.mode=api、未下发任何密钥字段）/ A02 起被 AI_AUTH_FAILED 错误帧中断；结果写入 docs/api_test_results.json，status=ERROR，cases=[]（无假成功记录）"
+    },
+    {
+      "id": "R06",
+      "name": "真实上游失败时的 WS 结构化错误链路",
+      "passed": true,
+      "detail": "真实 WS 探针 10 帧：error.code=AI_AUTH_FAILED、hint 明确、provider=zhipu、partial_saved=false；已生成部分标 interrupted 且 content 为空；全部帧不含密钥；无静默降级为 MOCK"
+    },
+    {
+      "id": "R07",
+      "name": "真实浏览器中文错误提示",
+      "passed": true,
+      "detail": "Playwright + Edge headless：绿色徽章「API · glm-4.7」；错误 toast 显示「API Key 无效或未授权」+ 上游原因 + 处理建议；状态栏「生成失败 · API Key 无效或未授权」；console error=0"
+    },
+    {
+      "id": "R08",
+      "name": "演示可用性恢复（显式降级，非静默）",
+      "passed": true,
+      "detail": ".env 显式设 ZHIPU_MOCK=true 并重启；/api/health mode=mock, mock_reason=\"DEEPSEEK_MOCK / ZHIPU_MOCK / ALCHEMYST_MOCK / AI_MOCK 被显式设为 true\"；清理 5 个探针会话后 session_count=0；首页 200"
+    }
+  ],
+  "still_unverified": [
+    "真实 SSE 逐块生成与 delta.content 解析（上游鉴权阻塞）",
+    "真实模型动态回复 / 多轮上下文 / 插话中断 / 中断续答 / 刷新历史 共 6 项"
+  ],
+  "next_step": "在智谱控制台复制当前有效 Key 覆盖 .env 的 ZHIPUAI_API_KEY，把 ZHIPU_MOCK 改回 false，重启 python run.py，执行 python scripts/api_test.py。"
+}

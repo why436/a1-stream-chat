@@ -72,11 +72,32 @@ python scripts/smoke_test.py
 
 ## 5. 明确未验证 / 局限（重要，不做任何虚构）
 
-- **真实大模型 API 链路未实测**：本机没有 `ALCHEMYST_API_KEY`，因此 `ai_service._api_stream()` 的
-  SSE 解析路径只做了代码级实现与语法检查，**没有向任何真实服务商发起过请求**。
-  本项目没有伪造任何 API 调用或返回值；所有演示与测试均在明确标注的 MOCK 模式下完成。
-  配置密钥后的验证方法见 README「切换到真实 API」。
+- **真实大模型 API 成功链路仍未实测**：2026-12-14 已把智谱 Key 写入 `.env` 并切到 `mode=api`，确实向
+  `https://open.bigmodel.cn/api/paas/v4` 发起过请求，但 `/models` 与 `/chat/completions` 均返回
+  **HTTP 401「令牌已过期或验证不正确」**。因此 SSE 逐块生成、动态回复、多轮上下文、插话中断、
+  中断续答、刷新历史这 6 项**没有真实成功结论**。系统未静默降级、未伪造任何 API 返回值或测试结果；
+  真实失败链路的验证见 §6 与 `docs/real_api_probe_results.json`。
 - **C12 是静态源码检查**，不是浏览器渲染截图验证。深色模式 / 布局 / 动效建议在浏览器中手工确认
   （README 提供手工验收清单）。
 - **多标签页广播、超长会话、并发压力**未做专项压测；架构上按 `session_id` 互斥，定位为单机教学演示系统。
 - 测试使用隔离库 `data/test_chat.db`，演示库 `data/chat.db` 的界面数据需人工在浏览器中使用，不在自动化断言范围内。
+
+## 6. 真实 API 接入实测记录（2026-12-14，不虚构成功）
+
+密钥只写入被 `.gitignore` 排除的 `.env`，未打印到聊天/日志、未入库、未出现在任何 WS 帧中
+（`key_leaked=false`）。以下均为真实执行结果，机器可读证据见 `docs/real_api_probe_results.json`。
+
+| 编号 | 检查 | 结果 |
+|------|------|------|
+| R01 | 填写后切真实模式 | **PASS** — `/api/health` `mode=api, provider=zhipu, model=glm-4.7, mock_reason=""`；`git check-ignore .env` 命中 |
+| R02 | `/api/models` 查上游 | **FAIL** — `checked=false, code=AI_AUTH_FAILED`，HTTP 401 |
+| R03 | 直连上游 `/models`（`trust_env` 关/开各一次） | **FAIL** — 两次均 401 同一消息，排除本地代码与 Windows 系统代理因素 |
+| R04 | 直连上游 `/chat/completions` 最小化调用 | **FAIL** — 401 同一消息，排除端点权限/模型名因素 |
+| R05 | `python scripts/api_test.py` | **ERROR 中断** — A00 FAIL、A01 PASS（`hello.mode=api` 且未下发密钥字段）、A02 起被 `AI_AUTH_FAILED` 错误帧中断；当次写出 `status=ERROR, cases=[]`，原始 reason 留存于本表与 `docs/real_api_probe_results.json`。恢复演示模式后再次执行该脚本会按守门逻辑把 `docs/api_test_results.json` 覆写为 `status=REFUSED`（当前文件内容） |
+| R06 | 真实上游失败时的 WS 链路 | **PASS** — 10 帧中 `error` 带 `code=AI_AUTH_FAILED` / 中文 `hint` / `provider=zhipu` / `partial_saved=false`；生成中消息标 `interrupted`；**没有静默降级为 MOCK，没有伪造成功** |
+| R07 | 真实浏览器错误提示 | **PASS** — Playwright + Edge headless：绿色「API · glm-4.7」徽章、中文错误 toast（原因 + 处理建议）、状态栏「生成失败 · API Key 无效或未授权」、console error=0 |
+| R08 | 演示可用性恢复 | **PASS** — `.env` 显式 `ZHIPU_MOCK=true` 后重启，`mock_reason` 明确写明手动开启；清理 5 个探针会话后 `session_count=0`，首页 200；`smoke_test.py` 仍 13/13 |
+
+**结论**：本次实测证明的是**配置链路、密钥隔离、真实上游失败时的结构化错误处理与前端提示**；
+上游凭据失效导致真实模型生成链路仍无成功结论。这是当前唯一未关闭的验收缺口，
+不通过伪造结果或静默降级来掩盖。取得有效 Key 后按 §2 说明改两处配置并重启，再跑 `api_test.py`。

@@ -1,9 +1,9 @@
 {
   "layer": "real_api",
   "status": "REFUSED",
-  "reason": "/api/health 返回 mode=mock，mock_reason=未配置 ZHIPUAI_API_KEY（或 AI_API_KEY / ALCHEMYST_API_KEY）。真实模型验收未执行：没有发起任何模型调用，也没有产生任何测试结果。",
+  "reason": "/api/health 返回 mode=mock，mock_reason=DEEPSEEK_MOCK / ZHIPU_MOCK / ALCHEMYST_MOCK / AI_MOCK 被显式设为 true。真实模型验收未执行：没有发起任何模型调用，也没有产生任何测试结果。",
   "health_mode": "mock",
-  "mock_reason": "未配置 ZHIPUAI_API_KEY（或 AI_API_KEY / ALCHEMYST_API_KEY）",
-  "generated_at": "2026-12-14T09:09:31",
+  "mock_reason": "DEEPSEEK_MOCK / ZHIPU_MOCK / ALCHEMYST_MOCK / AI_MOCK 被显式设为 true",
+  "generated_at": "2026-12-14T09:26:37",
   "cases": []
 }
