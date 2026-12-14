@@ -167,3 +167,36 @@ python scripts/smoke_test.py
 > 分层复核：代码检查通过、`smoke_test.py` 13/13、`error_injection_test.py` 7/7、
 > `concurrency_test.py` 6/6、`api_test.py` 8/8（真实智谱）、真实模式浏览器复核
 > （33 块真实流式、状态「回复完成」、console 0 错误），五层互不混称。
+
+---
+
+## 9. 空闲主动询问复述缺陷专项回归（2026-12-14，真实截图反馈）
+
+用户截图显示「同一段话重复两个气泡」。查 `data/chat.db` 确认是**两条独立 AI 消息**：
+`id=388 trigger=user chunks=87` 与 `id=389 trigger=idle chunks=87`，
+内容一字不差；另有 `385/386` 一组几乎相同的问候复述。因此排除前端重复渲染，
+也排除 `awaiting_user_reply` 闩锁失效（两次 idle 都在用户发言之后，是合法的新一轮沉默）。
+
+**根因**：`build_messages()` 仅在历史无 `user` 消息时补协议级触发消息；
+idle 时请求以「上一条 assistant 完整回复」结尾，模型续写复述了它。
+
+新增 `scripts/idle_dedup_test.py`，`python scripts/idle_dedup_test.py --live` 真实执行结果
+（机器可读：`docs/idle_dedup_results.json`）：
+
+| 编号 | 层 | 验收项 | 真实结果 |
+|------|----|--------|----------|
+| S1 | 离线结构 | idle 末尾追加禁止复述的协议级 user 消息 | PASS — `roles=[system,user,assistant,user]` |
+| S2 | 离线结构 | greeting 末尾追加协议级 user 消息 | PASS |
+| S3 | 离线结构 | `trigger=user` 历史结构保持不变 | PASS — 不注入协议级消息 |
+| L1 | 真实服务 | 用户回复定稿 → 静默触发 idle → 不复述 | PASS — 113 字回复 / 28 字询问，相似度 **0.014**，`elapsed=43s` |
+
+**汇总 4/4 通过，0 失败**。另一次独立真实探针：108 字回复 / 20 字询问，
+相似度 **0.031**（修复前截图为 ≈1.0）。两次 idle 询问分别是
+「嗨，还在吗？是不是已经开始动手做夜宵啦？」与
+「怎么没动静啦？是去厨房准备大显身手了，还是想聊点别的呀？」—— 贴合语境但均不复述。
+
+CI 无密钥、不等待长空闲周期，只跑 S1~S3；L1 在真实服务本机执行并单独记录，不混称。
+
+> 修后全量复核：代码检查通过、`smoke_test.py` 13/13、`error_injection_test.py` 7/7、
+> `concurrency_test.py` 6/6、`idle_dedup_test.py` 4/4、`api_test.py` 8/8（真实智谱），
+> 六层互不混称。

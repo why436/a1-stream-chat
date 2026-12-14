@@ -1,0 +1,41 @@
+{
+  "timestamp": "2026-12-14 20:51:57",
+  "focus": "空闲主动询问复述上一条回复（重复气泡）缺陷回归",
+  "layers": {
+    "structure": "离线结构断言，不需要密钥与服务（CI 执行此层）",
+    "live": "真实服务端到端 idle 场景，本机执行"
+  },
+  "total": 4,
+  "passed": 4,
+  "failed": 0,
+  "results": [
+    {
+      "id": "S1",
+      "name": "idle 末尾追加禁止复述的协议级 user 消息",
+      "passed": true,
+      "detail": "roles=['system', 'user', 'assistant', 'user']，末尾为禁止复述的协议级 user 消息",
+      "elapsed_ms": 0
+    },
+    {
+      "id": "S2",
+      "name": "greeting 末尾追加协议级 user 消息",
+      "passed": true,
+      "detail": "greeting 末尾为主动开口的协议级 user 消息",
+      "elapsed_ms": 0
+    },
+    {
+      "id": "S3",
+      "name": "user 触发的历史结构保持不变",
+      "passed": true,
+      "detail": "user 触发结构未变（system + 历史），不注入协议级消息",
+      "elapsed_ms": 0
+    },
+    {
+      "id": "L1",
+      "name": "真实服务 idle 询问不复述上一条回复",
+      "passed": true,
+      "detail": "用户回复 113 字 / idle 询问 28 字，相似度 0.014；idle=怎么没动静啦？是去厨房准备大显身手了，还是想聊点别的呀？",
+      "elapsed_ms": 43039
+    }
+  ]
+}

@@ -14,8 +14,8 @@
   "model_count": 13,
   "passed": 8,
   "total": 8,
-  "elapsed_seconds": 58.5,
-  "generated_at": "2026-12-14T18:06:51",
+  "elapsed_seconds": 54.1,
+  "generated_at": "2026-12-14T20:54:16",
   "note": "第 8 项 API 异常提示由 scripts/error_injection_test.py 独立验证",
   "cases": [
     {
@@ -34,13 +34,13 @@
       "id": "A02",
       "name": "真实流式输出（逐块到达，非一次性）",
       "passed": true,
-      "detail": "真实 SSE 逐块：51 块 / 94 字 / 首末块间隔 0.31s，拼接与定稿一致"
+      "detail": "真实 SSE 逐块：46 块 / 83 字 / 首末块间隔 0.31s，拼接与定稿一致"
     },
     {
       "id": "A03",
       "name": "不同输入产生不同的动态真实回复",
       "passed": true,
-      "detail": "3 条不同主题输入 → 3 条互不相同回复，长度=[41, 67, 44]，且均非模拟占位文本"
+      "detail": "3 条不同主题输入 → 3 条互不相同回复，长度=[50, 65, 48]，且均非模拟占位文本"
     },
     {
       "id": "A04",
@@ -52,7 +52,7 @@
       "id": "A05",
       "name": "插话中断 / 取消任务 / 保留已生成部分 / 无过期块",
       "passed": true,
-      "detail": "第 4 个真实流式块后插话：旧任务取消、保留 12 字、DB status=interrupted；取消确认后 2s 内旧任务 0 个过期块"
+      "detail": "第 4 个真实流式块后插话：旧任务取消、保留 10 字、DB status=interrupted；取消确认后 2s 内旧任务 0 个过期块"
     },
     {
       "id": "A06",

@@ -98,11 +98,12 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 | 模拟模式回归 | `python scripts/smoke_test.py` | **13/13 通过** | 独立测试库 + 强制 MOCK，验证 WS / 插话 / 持久化等 13 项功能 |
 | 注入测试（模拟故障） | `python scripts/error_injection_test.py` | **7/7 通过** | 本地假上游，验证 401 / 402 / 429 / 500 / 非 SSE / 空流 / 断连时错误帧明确且脱敏；**不是真实 API 测试** |
 | 并发与会话归属专项 | `python scripts/concurrency_test.py` | **6/6 通过（本机含浏览器层）** | 多连接并发插话 / 双会话帧隔离 / 生成中快速切换 / 删除竞态 / 多连接广播一致 / Playwright 浏览器串台；结果 `docs/concurrency_test_results.json`，CI 上浏览器层明确 SKIPPED |
+| 空闲复述缺陷回归 | `python scripts/idle_dedup_test.py --live` | **4/4 通过（结构 3 项 + 真实服务 1 项）** | 修「同一段话重复两个气泡」：`greeting`/`idle` 的 messages 末尾必须补禁止复述的协议级 user 消息；真实服务发问→定稿→静默触发 idle，断言相似度 < 0.6。结果 `docs/idle_dedup_results.json`，CI 只跑离线结构层 |
 | 真实大模型 API 测试 | `python scripts/api_test.py` | **8/8 通过（真实智谱 glm-4.7）** | 配置+模型可用 / 连接且密钥不下发 / 真实 SSE 逐块 / 3 条不同输入动态回复 / 多轮上下文记忆「蓝鲸」 / 插话中断且无过期块 / 打断位置续答 / 重连历史保留。结果 `docs/api_test_results.json`（`status=EXECUTED`） |
 | 真实 API 失败链路验证 | 直连上游 + WS 探针 + Playwright/Edge | **R01~R08 见 `docs/real_api_probe_results.json`** | 失效 Key 时期：3 次独立上游探测均 401；真实 WS 错误帧带 `code`/`hint`/`provider`/`partial_saved` 且不含密钥；浏览器显示中文 toast 与「生成失败」状态，console 0 错误。有效 Key 时期浏览器实测：绿色徽章、42 块真实流式回复、console 0 错误 |
 
 > 诚实边界：以上 8/8 是**向智谱官方端点发起真实调用**的结果，不是模拟或注入测试；
-> 模拟回归 13/13、注入测试 7/7、并发专项 6/6 属于另外三层，互不混称。
+> 模拟回归 13/13、注入测试 7/7、并发专项 6/6、空闲复述回归 4/4 属于另外四层，互不混称。
 > 期间真实发生过 1 次 400/1214、2 次上游 `Connection error.`、1 次测试脚本竞态，
 > 以及答辩反馈指出的并发锁不一致与前端会话串台（v2.7 重构，见 `docs/CONCURRENCY.md`），
 > 均在 `docs/TEST_REPORT.md` §4/§6~§8 与 `docs/CHANGELOG.md` 如实记录并给出修复，
@@ -204,6 +205,7 @@ GitHub Actions 会在每次 push 自动执行同一套验收与并发专项（`.
 ```bash
 python scripts/error_injection_test.py   # 本地假上游：7 项 API 异常提示（非真实 API 测试）
 python scripts/concurrency_test.py       # 并发锁序 / 插话原子性 / 会话串台：6 项压力测试
+python scripts/idle_dedup_test.py --live # 空闲询问复述回归：结构 3 项 + 真实服务 1 项
 python scripts/api_test.py               # 真实 API 8 项验收；非 mode=api 时明确拒绝执行
 ```
 
@@ -255,6 +257,7 @@ python scripts/api_test.py               # 真实 API 8 项验收；非 mode=api
 | 数据库残留「生成中」消息 | 服务启动时 `repair_streaming_messages()` 会自动修复，无需手工处理 |
 | 模型名不存在 / 400 | 访问 `/api/models` 查上游真实模型列表，改对应 `ZHIPU_MODEL` / `DEEPSEEK_MODEL` 后重启 |
 | `400 / 1214 messages 参数非法` | 智谱要求 `messages` 至少含一条 `user` 消息。本项目已在 `build_messages()` 为「AI 主动发起 / 空闲询问」补协议级触发消息（不落库、不显示），错误码 `AI_BAD_MESSAGES` 会给出明确提示 |
+| 同一段话连续出现两个气泡 | v2.7.0 及之前 `build_messages()` 只在历史无 `user` 消息时补触发消息，idle 时请求以「上一条 assistant 完整回复」结尾，模型把它复述了一遍。**v2.7.1 起 `greeting`/`idle` 无条件在末尾追加明确禁止复述的协议级 user 消息**，实测相似度从 ≈1.0 降到 0.014~0.031 |
 | 插话后偶发 `Connection error.` | Windows 系统代理在强关 SSE 流后可能短暂拒连。默认 `AI_TRUST_ENV_PROXY=false` 直连；需要代理时改 `true`。另有 `AI_STREAM_RETRIES=3`，仅在**尚未产出任何文本块**前重试，绝不重复已落库内容 |
 | 真实 API 报错 | 前端按错误码显示明确提示（401 鉴权 / 402 余额 / 429 限流 / 5xx / 超时 / 非 SSE 等）与修复建议，已生成部分标 `interrupted` 并落库；检查密钥、基地址、模型名与网络，**系统不会静默降级伪造成功** |
 

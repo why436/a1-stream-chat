@@ -117,6 +117,14 @@
 > v2.7 统一为两层锁 + 固定锁序 + 帧归属双端校验，并用 `scripts/concurrency_test.py`
 > 6 项真实压力测试（多连接并发插话 / 帧隔离 / 快速切换 / 删除竞态 / 多连接广播 / 浏览器串台）验证，
 > 详见 `docs/CONCURRENCY.md` 与 `docs/CHANGELOG.md` v2.7.0。
+>
+> 还有一题很值得主动讲：演示时「同一段话出现两个气泡」，看起来像前端重复渲染。
+> 我先查 DB 确认是两条独立消息（`trigger=user` 与 `trigger=idle`、`chunks=87` 完全相同），
+> 排除前端与闩锁，定位到 `build_messages()` 只在历史无 user 消息时才补协议级触发消息 ——
+> idle 时请求以「上一条 assistant 完整回复」结尾，模型把它续写复述了。
+> 修法是 `greeting`/`idle` 无条件在末尾追加明确禁止复述的协议级 user 消息，
+> 并用 `scripts/idle_dedup_test.py --live` 真实测相似度从 ≈1.0 降到 0.014。
+> **讲这个能体现「先定位数据再改代码」，而不是猜着打补丁。**
 
 ---
 

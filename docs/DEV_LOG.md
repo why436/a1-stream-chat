@@ -198,3 +198,13 @@ README 把「无密钥 MOCK 模式」写在最前面，避免考核现场因为�
 - ③ 关键代码：`backend/websocket_handler.py`（全量重构）、`backend/ai_service.py`、`frontend/app.js`、`scripts/concurrency_test.py`、`.github/workflows/ci.yml`。
 - ④ 验证：并发专项 6/6（含 Playwright 浏览器层）、MOCK 回归 13/13、故障注入 7/7、真实智谱 API 8/8、真实模式浏览器 33 块流式 console 0 错误。
 - ⑤ 错误与解决：首轮 4/6（广播快照后仍发旧帧 → 逐连接二次校验 + 断言以服务端确认帧为界）、次轮 5/6（`Client.wait` 漏传 `min_seq` 命中旧 history）、三轮 6/6；另修 `/api/models` 与流式客户端代理策略不一致导致 A00 偶发连接失败。详见 `docs/TEST_REPORT.md` §8、`docs/CONCURRENCY.md`。
+
+---
+
+## 真实截图反馈 · 空闲询问复述上一条回复（2026-12-14，v2.7.1）
+
+- ① 完成：修复「同一段话重复两个气泡」，新增专项回归脚本并接入 CI，全量六层验收通过。
+- ② 技术：OpenAI 兼容 `messages` 以 assistant 结尾会让模型续写复述；服务端主动触发必须无条件追加协议级 user 消息并显式禁止复述。
+- ③ 关键代码：`backend/ai_service.py` 的 `build_messages()`（含 idle system 指令强化）、`scripts/idle_dedup_test.py`、`.github/workflows/ci.yml`。
+- ④ 验证：结构 3 项 + 真实服务 1 项 = 4/4；真实 API 相似度 0.031 / 0.014；回归 13/13、7/7、6/6、8/8。
+- ⑤ 错误与解决：先查 DB 排除前端重复渲染与闩锁失效，再一次性修上下文构造；未对 `trigger=user` 路径做任何改动，避免破坏多轮与插话续答。详见 `docs/TEST_REPORT.md` §9、`docs/CHANGELOG.md` v2.7.1。
