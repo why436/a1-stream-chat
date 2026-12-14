@@ -267,16 +267,20 @@ git config user.name  "你的 GitHub 用户名"
 git config user.email "你的 GitHub 绑定邮箱"
 
 # 2) 在 GitHub 网页端新建 public 仓库后关联并推送
-git remote add origin https://github.com/<你的用户名>/alchemyst-ai.git
+git remote add origin https://github.com/<你的用户名>/<仓库名>.git
 git branch -M main
 git push -u origin main
 ```
+
+**本项目实际仓库（public）：https://github.com/why436/a1-stream-chat**
+已于 2026-12-14 推送 `main`，保留远端「初始提交」与本地 18 个真实开发提交（含一次合并提交），
+GitHub Actions 自动验收已随 push 触发；考核结束前在群里给出上述网址即可。
 
 - `.gitignore` 排除 `.env`、`data/*.db`、`__pycache__`、日志与临时 GIF/视频；
   唯一例外 `docs/demo.gif` 已加白名单（否则推送后 README 内嵌动图会 404、无法播放）。
 - 仓库不含任何 API 密钥；默认 MOCK 模式，考核人员无需密钥即可运行。
 - 推送前请确认文末 3 张 AI 交流截图为**本人真实记录**。
-- 推送后在群里提交 `https://github.com/<你的用户名>/alchemyst-ai` 供审阅。
+- 推送后在群里提交 `https://github.com/why436/a1-stream-chat` 供审阅。
 
 ---
 
