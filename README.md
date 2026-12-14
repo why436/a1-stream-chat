@@ -50,53 +50,70 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 ---
 
-## 2. 两种运行模式与真实 API 配置
+## 2. 运行模式、服务商配置与真实 API 接入
+
+### 两种模式
 
 | 模式 | 触发条件 | 行为 | 界面标识 |
 |------|----------|------|----------|
-| MOCK（默认） | 未配置 API Key，或 `ALCHEMYST_MOCK` / `AI_MOCK=true` | 本地**确定性规则**：按输入关键词、句式、历史轮次生成不同回复，按 3 字符切块逐块输出；**不调用任何外部 API、不具备语义理解** | 橙色「本地模拟流式」 |
-| API | 已配置密钥且两个 MOCK 开关均为 `false` | 调用 OpenAI 兼容 `/chat/completions`（`stream=true`），逐行解析 SSE 的 `delta.content`，每块立即经 WebSocket `ai:chunk` 下发并落库 | 绿色「API · 模型名」 |
+| MOCK（降级） | 未配置任一 API Key，或任一 `*_MOCK=true` | 明确标注「本地模拟 · 未调用真实模型」的**占位流**：只回显输入、轮次、打断位置，按 3 字符切块逐块输出，用于离线验证 WebSocket 逐块推送 / 插话取消 / 持久化。**不产生语义回答、不伪装真实 AI** | 橙色「本地模拟 · 未配置 API Key」 |
+| API（真实） | 配置了服务商 Key 且所有 `*_MOCK=false` | `openai.AsyncOpenAI` + `stream=True` 调用 OpenAI 兼容 `/chat/completions`，逐块消费 SSE 的 `delta.content`，每块立即经 WebSocket `ai:chunk` 下发并落库 | 绿色「API · 模型名」 |
 
-`GET /api/health` 的 `mode` 与 `mock_reason` 会直接说明当前模式及「为什么没走真实 API」；`hello` 帧同样下发，界面徽章与后端判定始终一致。
+`GET /api/health` 的 `mode` / `provider` / `mock_reason` 会说明当前模式与「为什么没走真实 API」；`hello` 帧同步下发，界面徽章与后端判定一致。
 
-### 需要的配置项
+### 支持的服务商（OpenAI Chat Completion 协议 + Bearer Key + SSE 流式）
 
-项目原生命名是 `ALCHEMYST_*`，同时支持通用命名，两套等价、任选其一（`ALCHEMYST_*` 优先）：
+| `AI_PROVIDER` | 服务商 | API Key 变量 | 默认 Base URL | 默认模型 |
+|---|---|---|---|---|
+| `zhipu` | 智谱 BigModel | `ZHIPUAI_API_KEY`（兼容 `ZHIPU_API_KEY` / `GLM_API_KEY` / `BIGMODEL_API_KEY`） | `https://open.bigmodel.cn/api/paas/v4` | `glm-4.7`（可改 `ZHIPU_MODEL`） |
+| `deepseek` | DeepSeek | `DEEPSEEK_API_KEY` | `https://api.deepseek.com` | `deepseek-chat`（可改 `DEEPSEEK_MODEL`） |
+| `auto` | 按「填了哪个专属 Key」自动选择 | 上述任一 | 跟随选中预设 | 跟随选中预设 |
 
-| 作用 | 项目原生命名 | 通用别名 | 必填 | 默认值 |
-|------|--------------|----------|------|--------|
-| API 密钥 | `ALCHEMYST_API_KEY` | `AI_API_KEY` | 真实模式必填 | 空 → 自动 MOCK |
-| 接口基地址 | `ALCHEMYST_API_BASE` | `AI_BASE_URL` | 建议 | `https://api.openai.com/v1` |
-| 模型名 | `ALCHEMYST_MODEL` | `AI_MODEL` | 建议 | `gpt-4o-mini` |
-| 强制模拟开关 | `ALCHEMYST_MOCK` | `AI_MOCK` | 否 | `false` |
+后端 `PROVIDER_PRESETS` 只描述**公开端点 / 模型名 / 环境变量名**，不含任何密钥；选中服务商后独占其 base/model，避免通用别名把请求打到错误端点。`GET /api/models` 会用真实 API 列出可用模型，判断配置的模型是否可调用（MOCK 下明确返回 `checked=false`，不伪造列表）。
 
-接口必须兼容 OpenAI `/chat/completions` 且支持 `stream=true` 的 SSE 流式返回；若上游不支持流式或调用失败，项目会显式报错，**不会用固定回复伪装成真实 AI**。
+### 在 VS Code 填写密钥（唯一需要本人操作的配置）
 
-### 切换到真实 API（5 步）
+1. VS Code 打开项目根 **`.env`**（已存在，且被 `.gitignore` 排除，**不会入库**）。
+2. 找到 `ZHIPUAI_API_KEY=`，把智谱 API Key **粘贴到等号后面**，不加引号、不留空格；保存。
+   - **不要把密钥发到聊天窗口、截图、提交记录，也不要写进 `frontend/` 任何文件。**
+3. 确认 `AI_PROVIDER=zhipu`、`ZHIPU_API_BASE=https://open.bigmodel.cn/api/paas/v4`、`ZHIPU_MODEL=glm-4.7`，且 `ZHIPU_MOCK=false` 等开关均为 `false`。
+4. 重启服务：`python run.py`（`python-dotenv` 在后端启动时读取 `.env`）。
+5. 验证：`GET /api/health` → `mode=api`、`provider=zhipu`、`mock_reason=""`；界面徽章变绿。
 
-1. 在**项目根 `.env`**（已被 `.gitignore` 排除，不会入库）填入真实密钥，保持 `ALCHEMYST_MOCK=false`；**不要把密钥贴进聊天、截图、提交记录，也不要写进 `frontend/` 任何文件**。
-2. 按服务商文档确认 `ALCHEMYST_API_BASE` 与 `ALCHEMYST_MODEL`；模板见 `.env.example`（不含真实密钥）。
-3. 重启服务：`python run.py`（`python-dotenv` 在后端启动时读取 `.env`）。
-4. 验证模式：`GET /api/health` → `mode=api`、`mock_reason=""`；界面徽章变绿。
-5. 跑真实模型验收：`python scripts/api_test.py`（5 项：连接 / 流式连续对话 / 上下文 / 插话中断 / 中断续答），结果写入 `docs/api_test_results.json`。脚本在 `mode=mock` 时会**明确拒绝执行**，不产生假成功结果。
+配置模板见 `.env.example`（**不含真实密钥**，可安全入库）。若改用 DeepSeek，把 `AI_PROVIDER` 改为 `deepseek` 并填 `DEEPSEEK_API_KEY` 即可，代码无需改动。官方端点若返回 400「模型不存在」，先访问 `/api/models` 查真实模型名，再改对应 `*_MODEL`。
 
-密钥只经 `python-dotenv` 进入后端进程内存，用于 `Authorization: Bearer` 请求头；`/api/health`、`hello` 帧、日志、数据库、前端 JS/HTML/CSS 均不含密钥。真实 API 模式下新建会话的 AI 主动问候也会发起一次调用，**可能产生费用**。
+密钥只经 `python-dotenv` 进入后端进程内存，由 SDK 放入 `Authorization: Bearer` 请求头；`/api/health`、`hello` 帧、日志、异常文本（经 `safe_text()` 脱敏）、数据库、前端 JS/HTML/CSS 均不含密钥。真实 API 模式下新建会话的 AI 主动问候、沉默后的主动询问都会各发起一次调用，**可能产生费用**。
 
-> 诚实边界：真实 API 链路的代码已实现，但本机无密钥，**从未实测**；所有已记录的 13 项验收均在明确标注的 MOCK 模式下完成。
+### 测试分层（务必区分，不得混称「测试通过」）
+
+| 层 | 命令 | 当前结果 | 说明 |
+|---|---|---|---|
+| 代码检查 | `python -m compileall -q backend scripts run.py` / `node --check frontend/app.js` | 通过 | 只证明语法正确 |
+| 模拟模式回归 | `python scripts/smoke_test.py` | **13/13 通过** | 独立测试库 + 强制 MOCK，验证 WS / 插话 / 持久化等 13 项功能 |
+| 注入测试（模拟故障） | `python scripts/error_injection_test.py` | **7/7 通过** | 本地假上游，验证 401 / 402 / 429 / 500 / 非 SSE / 空流 / 断连时错误帧明确且脱敏；**不是真实 API 测试** |
+| 真实大模型 API 测试 | `python scripts/api_test.py` | **未执行（REFUSED）** | 8 项：配置+模型可用 / 连接 / 流式 / 动态回复 / 多轮上下文 / 插话中断 / 中断续答 / 刷新历史。`mode=mock` 时明确拒绝并写 `docs/api_test_results.json`，**不产生假成功结果** |
+
+> 诚实边界：本机 `.env` 未填任何真实密钥，**从未向任何模型服务商发起过请求**；真实 API 成功路径尚未实测。填入密钥并重启后再跑 `python scripts/api_test.py`，结果才会是真实测试结论。
 
 ### 环境变量一览
 
-| 变量（括号为等价别名） | 默认值 | 说明 |
+| 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `ALCHEMYST_API_KEY`（`AI_API_KEY`） | 空 | API 密钥；为空即进入 MOCK |
-| `ALCHEMYST_API_BASE`（`AI_BASE_URL`） | `https://api.openai.com/v1` | OpenAI 兼容基地址 |
-| `ALCHEMYST_MODEL`（`AI_MODEL`） | `gpt-4o-mini` | 模型名 |
-| `ALCHEMYST_MOCK`（`AI_MOCK`） | `false` | 强制 MOCK 开关 |
+| `AI_PROVIDER` | `auto` | `zhipu` / `deepseek` / `auto` |
+| `ZHIPUAI_API_KEY` | 空 | 智谱密钥（另有 3 个等价名） |
+| `ZHIPU_API_BASE` / `ZHIPU_MODEL` | 智谱官方端点 / `glm-4.7` | 智谱专属覆盖 |
+| `DEEPSEEK_API_KEY` | 空 | DeepSeek 密钥 |
+| `DEEPSEEK_API_BASE` / `DEEPSEEK_MODEL` | DeepSeek 官方端点 / `deepseek-chat` | DeepSeek 专属覆盖 |
+| `DEEPSEEK_MOCK` / `ZHIPU_MOCK` / `ALCHEMYST_MOCK` / `AI_MOCK` | `false` | 任一为 true 强制降级 |
+| `AI_API_KEY` / `ALCHEMYST_API_KEY` | 空 | 通用别名（接任意 OpenAI 兼容端点） |
+| `AI_BASE_URL` / `ALCHEMYST_API_BASE` | 跟随预设 | 通用端点覆盖 |
+| `AI_MODEL` / `ALCHEMYST_MODEL` | 跟随预设 | 通用模型覆盖 |
 | `IDLE_TIMEOUT_SECONDS` | `30` | 用户沉默多少秒后 AI 主动询问 |
-| `MOCK_CHUNK_DELAY` | `0.06` | MOCK 每块间隔秒数（越小越快） |
+| `MOCK_CHUNK_DELAY` | `0.06` | MOCK 每块间隔秒数 |
 | `MAX_MESSAGE_LENGTH` | `2000` | 单条消息上限 |
 | `CONTEXT_MESSAGE_LIMIT` | `20` | 构造上下文携带的最近消息条数 |
-| `HOST` / `PORT` | `127.0.0.1` / `8000` | `python run.py` 使用的监听配置 |
+| `AI_REQUEST_TIMEOUT_SECONDS` | `60` | 真实 API 请求超时 |
+| `HOST` / `PORT` | `127.0.0.1` / `8000` | `python run.py` 监听配置 |
 | `ALCHEMYST_DB_PATH` | `data/chat.db` | 测试隔离用，见自动化测试 |
 
 ---
@@ -167,6 +184,13 @@ python scripts/smoke_test.py
 
 GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflows/ci.yml`）。
 
+另有两组脚本，四层测试的区分见 §2：
+
+```bash
+python scripts/error_injection_test.py   # 本地假上游：7 项 API 异常提示（非真实 API 测试）
+python scripts/api_test.py               # 真实 API 8 项验收；无密钥时明确拒绝执行
+```
+
 ---
 
 ## 6. 技术原理速览
@@ -197,7 +221,7 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 7. 切换深色模式 → 刷新后仍为深色。
 8. 打开两个标签页 → 同一会话的消息会同步广播。
 9. 断开服务端（Ctrl+C）→ 界面显示「Ns 后重连」；重启服务后自动恢复。
-10. **验证不是死数据**：连发三条不同问题（如「讲讲 WebSocket 握手」「今天天气怎么样」「用一句话解释 SQLite 事务」），回复的主题、句式与「第 N 轮 / 上一轮话题」都会随之变化；DevTools → Network → WS 可看到逐块 `ai:chunk` 帧。另：页面挂着不说话，AI 一轮沉默只主动问一次，状态栏会改为「已主动询问，等你回复」，不会刷屏。
+10. **验证是真流式、不是固定回复**：DevTools → Network → WS 可看到逐块 `ai:chunk` 帧。MOCK 降级模式下三条不同问题会明显标注「本地模拟 · 未调用真实模型」并只回显输入，不产生语义回答；填入密钥切到 API 模式后，同一位置应看到模型按实际输入生成不同的逐块回复。页面挂着不说话，AI 一轮沉默只主动问一次，状态栏会改为「已主动询问，等你回复」，不会刷屏。
 
 ---
 
@@ -208,11 +232,12 @@ GitHub Actions 会在每次 push 自动执行同一套验收（`.github/workflow
 | `curl` / 健康探针返回 502，但服务日志显示已启动 | Windows 系统代理劫持了 `127.0.0.1` 的 HTTP 请求。浏览器访问通常正常；命令行用 `curl --noproxy 127.0.0.1 ...`，或把 `127.0.0.1,localhost` 加入 `NO_PROXY`。测试脚本已用 `trust_env=False` 规避 |
 | 端口被占用 | 改 `PORT` / `--port`，或结束占用进程：`netstat -ano \| findstr :8000` 后 `taskkill /PID <pid> /F` |
 | 页面能开但一直「连接中」 | 确认 `/ws` 路由可达；不要用 `file://` 直接打开 `index.html`，必须经 HTTP 服务 |
-| 没有密钥却显示 API 模式 | 检查 `.env` 中 `ALCHEMYST_MOCK` 与 `ALCHEMYST_API_KEY`，改完需重启服务 |
+| 没有密钥却显示 API 模式 | 检查 `.env` 中各 `*_MOCK` 与 `*_API_KEY`，以及 `AI_PROVIDER`；改完需重启服务，用 `/api/health` 的 `mock_reason` 定位 |
 | AI 输出太快来不及插话 | 调大 `MOCK_CHUNK_DELAY`（如 `0.12`） |
 | 等不到 AI 主动询问 | 调小 `IDLE_TIMEOUT_SECONDS`（如 `8`）；**一轮沉默只问一次**，问过以后要等用户再发言才会重新计时，页面挂着不会刷屏 |
 | 数据库残留「生成中」消息 | 服务启动时 `repair_streaming_messages()` 会自动修复，无需手工处理 |
-| 真实 API 报错 | 前端会收到 `AI_UPSTREAM_ERROR` 并保留已生成部分；检查密钥、基地址、模型名与网络，**系统不会静默降级伪造成功** |
+| 模型名不存在 / 400 | 访问 `/api/models` 查上游真实模型列表，改对应 `ZHIPU_MODEL` / `DEEPSEEK_MODEL` 后重启 |
+| 真实 API 报错 | 前端按错误码显示明确提示（401 鉴权 / 402 余额 / 429 限流 / 5xx / 超时 / 非 SSE 等）与修复建议，已生成部分标 `interrupted` 并落库；检查密钥、基地址、模型名与网络，**系统不会静默降级伪造成功** |
 
 ---
 
@@ -245,7 +270,7 @@ git push -u origin main
 - 单进程内存任务表：多 worker / 多机部署需引入 Redis 等外部协调，本项目定位为单机教学与考核演示。
 - 上下文取最近 20 条消息，未做 token 预算与长对话摘要压缩。
 - 无用户认证与多租户隔离。
-- MOCK 模式是确定性规则模拟（关键词 + 句式 + 上下文轮次），并非大模型、不具备语义理解；它能让不同问题得到不同回复，但内容仍是本地拼装。真实 API 链路在本机无密钥，**未做真实调用验证**（详见 `docs/TEST_REPORT.md` §5）。
+- MOCK 降级流只是明确标注的**占位流**（回显输入 / 轮次 / 打断位置），不产生语义回答、不伪装真实 AI；真实 API 链路在本机无密钥，**未做真实调用验证**（四层测试区分见 §2，详见 `docs/TEST_REPORT.md` §5）。
 
 ---
 

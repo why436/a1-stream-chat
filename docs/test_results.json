@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-13 21:02:27",
+  "timestamp": "2026-12-14 09:01:45",
   "mode": "mock (无密钥，明确标注的本地模拟流式)",
   "base_url": "http://127.0.0.1:8765",
   "total": 13,
@@ -22,19 +22,19 @@
       "id": "C03",
       "name": "AI 主动发起对话 + 流式输出",
       "passed": true,
-      "detail": "空会话自动触发 greeting，44 个增量块，共 130 字"
+      "detail": "空会话自动触发 greeting，72 个增量块，共 214 字"
     },
     {
       "id": "C04",
       "name": "用户消息流式回复 / 状态机 / 时间戳",
       "passed": true,
-      "detail": "thinking→streaming→done 齐全，38 块，时间戳 2026-12-13T13:02:00"
+      "detail": "thinking→streaming→done 齐全，44 块，时间戳 2026-12-14T01:01:17"
     },
     {
       "id": "C05",
       "name": "插话取消任务 / 保留已生成部分 / 续答",
       "passed": true,
-      "detail": "旧任务取消成功：保留 12 字，DB status=interrupted，新回复 #88 已接续"
+      "detail": "旧任务取消成功：保留 12 字，DB status=interrupted，新回复 #108 已接续"
     },
     {
       "id": "C06",
@@ -70,7 +70,7 @@
       "id": "C11",
       "name": "长时间无输入 → AI 主动询问",
       "passed": true,
-      "detail": "静默 6.0s 后 AI 主动流式询问：好久没等到你的消息。要不要我直接从你最关心的那一…；再静默 15s 无重复消息（AI 消息数 2）"
+      "detail": "静默 6.0s 后 AI 主动流式询问：【本地模拟 · 未调用真实模型】 检测到你有一段…；再静默 15s 无重复消息（AI 消息数 2）"
     },
     {
       "id": "C12",

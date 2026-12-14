@@ -5,6 +5,40 @@
 
 ---
 
+## v2.5.0 — 真实流式 API 接入 + 多服务商预设（智谱 / DeepSeek）（2026-12-14）
+
+### 代码改动（均已在本地验证）
+
+| 改动 | 作用 |
+|------|------|
+| `backend/ai_service.py` 重写 | `openai.AsyncOpenAI` + `stream=True` 逐块 `yield delta.content`；**删除原「按关键词拼装看似智能答案」的固定回复逻辑**；校验响应 `Content-Type` 必须是 SSE，否则报 `AI_STREAM_UNSUPPORTED`，不伪装假流式 |
+| `PROVIDER_PRESETS` | 服务商预设表：`zhipu`（`https://open.bigmodel.cn/api/paas/v4` / `glm-4.7` / `ZHIPUAI_API_KEY`）与 `deepseek`（`https://api.deepseek.com` / `deepseek-chat` / `DEEPSEEK_API_KEY`）；`AI_PROVIDER` 可显式指定，`auto` 按填了哪个 Key 自动选，选中后独占 base/model |
+| `AIService._classify()` | 401 / 402 / 403 / 429 / 400 / 5xx / 超时 / 断连 / 非 SSE / 空流 → 结构化错误码 + 可执行修复建议；`safe_text()` 统一脱敏，异常文本与日志不会夹带密钥 |
+| `AIService.list_models()` / `GET /api/models` | 用真实 API 查询上游模型列表并判断配置模型是否可用；MOCK 下明确 `checked=false`，不伪造列表 |
+| `backend/websocket_handler.py` | 生成循环加 `state.cancelled` 守卫，旧任务被取消后不再发送 `ai:chunk`；`ai:done` 携带块数/耗时；失败时结构化 `error` 帧（含 `code` / `hint` / `provider` / `partial_saved`），已生成部分标 `interrupted` 且错误码落库 |
+| `frontend/app.js` / `style.css` | 按错误码显示明确中文提示与修复建议、错误 toast、气泡失败标记；徽章显示 `provider_label`，模拟模式标注缺失原因 |
+| `.env` / `.env.example` | 智谱配置段（密钥行**保持为空**）+ DeepSeek 备选段 + `AI_PROVIDER`；模板不含真实密钥，含 VS Code 填写说明 |
+| `requirements.txt` | 新增 `openai>=1.40,<3.0`（OpenAI 兼容 SDK） |
+| `scripts/api_test.py` | 真实 API 8 项验收：配置+模型可用 / 连接 / 流式 / 动态回复 / 多轮上下文 / 插话中断 / 中断续答 / 刷新历史；不接触密钥，非 `mode=api` 时拒绝执行 |
+| `scripts/error_injection_test.py`（新增） | 本地假上游注入 401 / 402 / 429 / 500 / 非 SSE / 空流 / 断连，验证错误帧明确且脱敏 |
+
+### 本轮实际执行的验证（分层，不混称）
+
+| 层 | 结果 |
+|---|---|
+| 代码检查 | `compileall` + `node --check` 通过；多服务商离线探测（仅内存 patch，不写文件、不发起请求）7 组断言通过：智谱 / DeepSeek 预设、双 Key 优先级、`AI_PROVIDER` 显式切换、缺 Key 不回退、模型覆盖、错误脱敏 |
+| 模拟模式回归 | `python scripts/smoke_test.py` → **13/13 通过** |
+| 注入测试 | `python scripts/error_injection_test.py` → **7/7 通过**（`docs/error_injection_results.json`） |
+| 真实 API 验收 | `python scripts/api_test.py` → **REFUSED（退出码 2）**，结果写 `docs/api_test_results.json`，未发起任何模型调用、未产生任何测试结果 |
+
+### 刻意未完成（等待本人填密钥）
+
+本机 `.env` 的 `ZHIPUAI_API_KEY` 与 `DEEPSEEK_API_KEY` 均为空，环境变量也未设置，
+服务 `mode=mock`。**真实大模型 API 的成功路径从未实测**，不编造配置、不伪造结果。
+填入密钥并重启服务后执行 `python scripts/api_test.py` 才是真实测试。
+
+---
+
 ## v2.4.0 — 真实大模型 API 配置链路（待密钥，真实调用未实测）（2026-12-13）
 
 ### 已完成（不依赖密钥，均已验证）

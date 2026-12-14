@@ -1,0 +1,97 @@
+{
+  "layer": "injected_fault_local_upstream",
+  "status": "EXECUTED",
+  "real_api_called": false,
+  "upstream": "本地 ThreadingHTTPServer 假上游（注入故障）",
+  "note": "本结果是注入测试，不能替代真实大模型 API 成功路径验收；真实测试见 docs/api_test_results.json",
+  "passed": 7,
+  "total": 7,
+  "error": "",
+  "generated_at": "2026-12-14T09:01:57",
+  "cases": [
+    {
+      "mode": "auth_401",
+      "name": "API Key 无效",
+      "passed": true,
+      "error_code": "AI_AUTH_FAILED",
+      "message_len": 143,
+      "hint_len": 52,
+      "partial_saved": false,
+      "db_status": "interrupted",
+      "db_error_code": "AI_AUTH_FAILED",
+      "detail": "error 帧含明确描述/修复建议/错误码，已生成部分收尾且错误码落库"
+    },
+    {
+      "mode": "balance_402",
+      "name": "账户余额不足",
+      "passed": true,
+      "error_code": "AI_INSUFFICIENT_BALANCE",
+      "message_len": 113,
+      "hint_len": 33,
+      "partial_saved": false,
+      "db_status": "interrupted",
+      "db_error_code": "AI_INSUFFICIENT_BALANCE",
+      "detail": "error 帧含明确描述/修复建议/错误码，已生成部分收尾且错误码落库"
+    },
+    {
+      "mode": "rate_429",
+      "name": "请求限流",
+      "passed": true,
+      "error_code": "AI_RATE_LIMIT",
+      "message_len": 114,
+      "hint_len": 33,
+      "partial_saved": false,
+      "db_status": "interrupted",
+      "db_error_code": "AI_RATE_LIMIT",
+      "detail": "error 帧含明确描述/修复建议/错误码，已生成部分收尾且错误码落库"
+    },
+    {
+      "mode": "server_500",
+      "name": "上游 5xx",
+      "passed": true,
+      "error_code": "AI_UPSTREAM_5XX",
+      "message_len": 108,
+      "hint_len": 39,
+      "partial_saved": false,
+      "db_status": "interrupted",
+      "db_error_code": "AI_UPSTREAM_5XX",
+      "detail": "error 帧含明确描述/修复建议/错误码，已生成部分收尾且错误码落库"
+    },
+    {
+      "mode": "non_stream",
+      "name": "上游未返回 SSE",
+      "passed": true,
+      "error_code": "AI_STREAM_UNSUPPORTED",
+      "message_len": 63,
+      "hint_len": 54,
+      "partial_saved": false,
+      "db_status": "interrupted",
+      "db_error_code": "AI_STREAM_UNSUPPORTED",
+      "detail": "error 帧含明确描述/修复建议/错误码，已生成部分收尾且错误码落库"
+    },
+    {
+      "mode": "empty_stream",
+      "name": "流无可见文本",
+      "passed": true,
+      "error_code": "AI_EMPTY_REPLY",
+      "message_len": 36,
+      "hint_len": 82,
+      "partial_saved": false,
+      "db_status": "interrupted",
+      "db_error_code": "AI_EMPTY_REPLY",
+      "detail": "error 帧含明确描述/修复建议/错误码，已生成部分收尾且错误码落库"
+    },
+    {
+      "mode": "drop",
+      "name": "连接被重置",
+      "passed": true,
+      "error_code": "AI_CONNECTION_FAILED",
+      "message_len": 26,
+      "hint_len": 48,
+      "partial_saved": false,
+      "db_status": "interrupted",
+      "db_error_code": "AI_CONNECTION_FAILED",
+      "detail": "error 帧含明确描述/修复建议/错误码，已生成部分收尾且错误码落库"
+    }
+  ]
+}

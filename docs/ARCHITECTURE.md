@@ -40,7 +40,7 @@ flowchart TB
     subgraph Server["FastAPI 进程（backend/）"]
         MAIN["main.py<br/>应用入口 / 静态托管 / /ws 路由 / lifespan"]
         WSH["websocket_handler.py<br/>ConnectionManager · 任务表 · 插话取消 · 空闲监控"]
-        AIS["ai_service.py<br/>上下文构造 · SSE 流式解析 · MOCK 模拟流"]
+        AIS["ai_service.py<br/>服务商预设 · 上下文构造 · SDK 流式 · 降级占位流"]
         DB["database.py<br/>aiosqlite · WAL · CRUD"]
         MAIN --> WSH
         WSH --> AIS
@@ -50,13 +50,13 @@ flowchart TB
 
     subgraph Storage["持久化 / 外部服务"]
         SQLITE[("data/chat.db<br/>sessions · messages")]
-        LLM["OpenAI 兼容流式 API<br/>/chat/completions stream=true"]
-        ENV[".env<br/>ALCHEMYST_API_KEY 等"]
+        LLM["OpenAI 兼容流式 API<br/>智谱 BigModel / DeepSeek<br/>/chat/completions stream=true"]
+        ENV[".env<br/>ZHIPUAI_API_KEY / DEEPSEEK_API_KEY 等"]
     end
 
     JS <-->|"WebSocket /ws<br/>JSON 双向帧"| MAIN
     DB <--> SQLITE
-    AIS <-->|"httpx SSE"| LLM
+    AIS <-->|"openai.AsyncOpenAI · SSE"| LLM
     ENV -.->|"python-dotenv 读取"| AIS
     MAIN -.->|"StaticFiles /"| UI
 ```
@@ -77,7 +77,7 @@ Alchemyst-AI/
 │   ├── __init__.py     # 包标识（保证 `uvicorn backend.main:app` 可导入）
 │   ├── main.py         # FastAPI app、lifespan、静态文件、/ws 与 /api/health
 │   ├── database.py     # 建表、连接池、全部 SQL（参数化绑定）
-│   ├── ai_service.py   # 上下文构造、真实 SSE 流式、模拟流式
+│   ├── ai_service.py   # 服务商预设、上下文构造、SDK 真实流式、降级占位流
 │   └── websocket_handler.py  # 连接管理、任务取消、空闲主动询问、协议分发
 ├── data/
 │   ├── .gitkeep        # 保证空目录进版本库
@@ -266,18 +266,29 @@ sequenceDiagram
 
 ### 7.1 真实 API 模式
 
-- 请求 OpenAI 兼容端点 `POST {ALCHEMYST_API_BASE}/chat/completions`，`stream: true`。
-- 响应是 **SSE（Server-Sent Events）** 流：`data: {"choices":[{"delta":{"content":"..."}}]}\n\n`，以 `data: [DONE]` 结束。
-- `httpx.AsyncClient.stream()` 用 `aiter_lines()` 逐行读取；每解析出一个 `delta.content` 就 `yield`，调用方立即通过 WebSocket 推给前端。
+- `AIService` 按 `PROVIDER_PRESETS` 选择服务商（智谱 BigModel / DeepSeek / 通用别名），
+  用 `openai.AsyncOpenAI(base_url=..., api_key=...)` 构造客户端；密钥只在后端进程内。
+- 请求 `POST {api_base}/chat/completions`，`stream=True`；SDK 返回 `AsyncStream`，
+  底层是 **SSE**：`data: {"choices":[{"delta":{"content":"..."}}]}\n\n`，以 `data: [DONE]` 结束。
+- 显式校验响应 `Content-Type` 含 `text/event-stream`：若 `stream=true` 未生效、
+  上游直接返回一次性 JSON，抛 `AI_STREAM_UNSUPPORTED`，**绝不把一次性响应伪装成流式**。
+- `async for chunk in stream` 每拿到一个非空 `delta.content` 立刻 `yield`；
+  `websocket_handler` 立即 `append_message_content()` 落库并广播 `ai:chunk`，一块都不缓存。
 - 关键：**不等待完整回复**，端到端延迟从「整段生成时间」降低到「首个 token 时间」。
-- 上层 `async for delta in ...` 天然是异步生成器消费，`await` 点即取消点，与插话机制无缝衔接。
+- `async for` 的 `await` 点即取消点；`finally` 关闭 stream 与 client，
+  被 `task.cancel()` 后旧任务不再从网络读到内容，收尾交给取消方（避免旧回复继续发块）。
+- `GET /api/models` 由后端用 SDK 查询上游 `/models`，判断配置模型是否真实可用；
+  MOCK 模式下明确返回 `checked=false`，不伪造模型列表。
 
-### 7.2 MOCK 模拟模式（无密钥时）
+### 7.2 MOCK 降级模式（无密钥时）
 
-- 检测条件：未配置 `ALCHEMYST_API_KEY`，或显式 `ALCHEMYST_MOCK=true`。
-- `hello` 帧下发 `mode: "mock"`，前端显示醒目的「本地模拟流式」徽章，**绝不冒充真实大模型调用**。
-- 模拟生成器依据 `trigger`、用户输入关键词、句式（一句话 / 展开 / 步骤 / 为什么）、历史轮次与上一轮话题、以及被打断的文本片段，用确定性规则组合出**不同**回复，再按 3 字符切块 + `await asyncio.sleep(delay)` 逐块 `yield`。同一输入必得同一输出，便于讲解与回归；这是规则模拟，不是语义理解。
-- 它复现了真实的**时序、取消点、增量广播、中断保留**，因此全部 13 项功能可在无网络、无密钥环境下完整演示与测试。
+- 检测条件：未配置任一服务商 API Key，或任一 `*_MOCK=true`；`mock_reason` 会说明具体原因。
+- `hello` 帧下发 `mode: "mock"` 与 `mock_reason`，前端显示「本地模拟 · 未配置 API Key」徽章，
+  **绝不冒充真实大模型调用**。
+- 降级占位流**只回显输入、轮次与打断位置**，并逐条标注「本地模拟 · 未调用真实模型」，
+  不产生任何语义回答。原先按关键词拼装「看似智能答案」的规则逻辑已整体删除。
+- 按 3 字符切块 + `await asyncio.sleep(delay)` 逐块 `yield`，复现真实的**时序、取消点、
+  增量广播、中断保留**，因此 13 项功能可在无网络、无密钥环境下完整演示与测试。
 
 ### 7.3 上下文重建（被打断后如何续答）
 
@@ -301,7 +312,7 @@ sequenceDiagram
 | 超长消息 | 长度上限（默认 2000 字符） | `error: MESSAGE_TOO_LONG` |
 | 会话不存在 | 查询返回空 | `error: SESSION_NOT_FOUND` |
 | 畸形 JSON / 未知 type | 捕获解析异常 | `error: BAD_FRAME` / `UNKNOWN_TYPE` |
-| 上游 API 超时/报错 | `AIServiceError`，消息标记 `interrupted` 并附错误说明 | `error: AI_UPSTREAM_ERROR`（**不静默降级、不伪造成功**） |
+| 上游 API 超时/报错 | `AIService._classify()` 映射为结构化错误码（401 鉴权 / 402 余额 / 429 限流 / 400 模型名 / 5xx / 超时 / 断连 / 非 SSE / 空流），`safe_text()` 脱敏后下发 | `error` 帧含 `code` + 明确描述 + 修复建议；消息标 `interrupted` 且错误码落库（**不静默降级、不伪造成功、不回退假回复**） |
 | 广播时某连接已断开 | 单连接 `send_json` 独立 try/except，失败即移除 | 不影响其他标签页 |
 | 数据库写入失败 | 事务外的单条语句 + 异常向上抛出 | `error: INTERNAL_ERROR` |
 | 用户输入含 HTML | 前端一律 `textContent` 写入 | 不会执行脚本（防 XSS） |
@@ -310,7 +321,9 @@ sequenceDiagram
 
 ## 9. 安全与工程约束
 
-- 密钥只从环境变量读取（`python-dotenv` 加载 `.env`），**代码中无默认值、无硬编码**；`.env` 与 `data/*.db` 均在 `.gitignore` 中。
+- 密钥只由后端 `python-dotenv` 从 `.env` / 环境变量读取，**代码中无默认值、无硬编码**；
+  `.env` 与 `data/*.db` 均在 `.gitignore` 中。`/api/health`、`hello` 帧、`describe()` 均不含密钥字段。
+- 所有上游异常经 `safe_text()` 脱敏（`sk-***` / `Bearer ***`）后才进入错误帧、日志与数据库。
 - 所有 SQL 参数化绑定；所有用户内容以 `textContent` 渲染。
 - `MAX_MESSAGE_LENGTH` 限制输入，避免超大帧拖垮服务。
 - 生成任务按 `session_id` 互斥；连接按 `session_id` 分组广播，支持多标签页同步观看同一会话。
