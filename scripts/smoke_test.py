@@ -536,6 +536,9 @@ def start_server(port: int) -> tuple[subprocess.Popen, Any]:
         {
             "ALCHEMYST_MOCK": "true",
             "ALCHEMYST_API_KEY": "",
+            # 显式屏蔽 .env 中的真实密钥：本验收脚本永远不发起真实模型调用
+            "DEEPSEEK_MOCK": "true",
+            "DEEPSEEK_API_KEY": "",
             "IDLE_TIMEOUT_SECONDS": "3",
             "MOCK_CHUNK_DELAY": "0.03",
             "MAX_MESSAGE_LENGTH": "2000",
