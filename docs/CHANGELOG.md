@@ -29,6 +29,9 @@
   结果 `docs/idle_dedup_results.json`；CI 只跑离线结构层，`--live` 需真实服务。
 - **回归**：`smoke_test.py` 13/13、`error_injection_test.py` 7/7、
   `concurrency_test.py` 6/6、`api_test.py` 8/8（真实智谱），全部通过。
+- **隔夜复核（2026-12-15）**：修复部署后真实页面持续运行，自然触发 3 次 idle，
+  与上一条 AI 回复相似度 0.124 / 0.145 / 0.066，均不复述；GitHub Actions #4
+  （`79fb764`，含新增结构断言步骤）**Success / 57s**。详见 `docs/TEST_REPORT.md` §9。
 
 ---
 
